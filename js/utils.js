@@ -63,6 +63,15 @@ export function formatMonthLabel(monthIso) {
   return `${MONTHS_NOMINATIVE[monthIndex]} ${year}`;
 }
 
+/** Короткий підпис місяця для графіка («груд.») */
+export function formatMonthShort(monthIso) {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthIso || '');
+  if (!match) return monthIso || '';
+  const monthIndex = Number(match[2]) - 1;
+  if (monthIndex < 0 || monthIndex > 11) return monthIso;
+  return MONTHS_SHORT[monthIndex];
+}
+
 /** Форматує дату YYYY-MM-DD для заголовка дня в історії */
 export function formatDayHeading(dateIso) {
   const today = getLocalTodayISO();
@@ -101,6 +110,26 @@ export function formatMoney(cents, withSymbol = true) {
   return withSymbol === false ? `${sign}${numStr}` : `${sign}${numStr} ₴`;
 }
 
+/** Маскує чутливі суми в режимі конфіденційності */
+export function formatSensitiveMoney(cents, masked = false, withSymbol = true) {
+  if (masked) {
+    return withSymbol === false ? '••••' : '•••• ₴';
+  }
+  return formatMoney(cents, withSymbol);
+}
+
+/** Безпечний легкий вібровідгук на підтримуваних смартфонах */
+export function triggerHaptic(enabled = true, durationMs = 10) {
+  if (!enabled) return;
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(durationMs);
+    }
+  } catch (_err) {
+    // Ігноруємо обмеження браузера
+  }
+}
+
 /** Перетворює копійки в числовий рядок для редактора виразу */
 export function centsToExpr(cents) {
   const safe = Math.max(0, Math.round(Number(cents) || 0));
@@ -109,11 +138,12 @@ export function centsToExpr(cents) {
   return (safe / 100).toFixed(2).replace(/0+$/, '');
 }
 
-/** Відображає вираз із пробілами навколо + та − */
+/** Відображає вираз із пробілами навколо +, − та × */
 export function formatExpressionDisplay(expr) {
   const raw = String(expr || '0');
-  return raw.replace(/([+-])/g, (op, _p, offset) => {
+  return raw.replace(/([+\-*])/g, (op, _p, offset) => {
     if (offset === 0) return op === '-' ? '−' : '';
+    if (op === '*') return ' × ';
     return op === '-' ? ' − ' : ' + ';
   });
 }
@@ -132,7 +162,6 @@ export function extractTags(text) {
 
 /**
  * Повертає найпопулярніші #теги зі списку витрат (без урахування регістру).
- * Оскільки витрати відсортовані від найновіших, зберігається написання останнього запису.
  */
 export function getPopularTags(expenses, limit = 6) {
   const counts = new Map();
@@ -164,7 +193,6 @@ export function getPopularTags(expenses, limit = 6) {
 
 /**
  * Додає або видаляє #тег у тексті коментаря як окремий токен (case-insensitive).
- * @returns {{ text: string, changed: boolean, limitReached: boolean }}
  */
 export function toggleTagInText(currentText, tag, maxLength = 120) {
   const text = String(currentText || '');
@@ -211,8 +239,7 @@ export function formatCommentHtml(comment, interactive = true) {
 }
 
 /**
- * Безпечне екранування клітинки CSV із захистом від формульних ін'єкцій
- * (Excel / Google Sheets: =, +, -, @, |, %).
+ * Безпечне екранування клітинки CSV із захистом від формульних ін'єкцій.
  */
 export function csvSafeCell(value, isNumeric = false) {
   let str = String(value == null ? '' : value);
@@ -220,6 +247,12 @@ export function csvSafeCell(value, isNumeric = false) {
     str = "'" + str;
   }
   return `"${str.replace(/"/g, '""')}"`;
+}
+
+function getTxTypeLabel(type) {
+  if (type === 'income') return 'Дохід';
+  if (type === 'transfer') return 'Переказ';
+  return 'Витрата';
 }
 
 /** Формує повний CSV-контент із UTF-8 BOM для коректної кирилиці */
@@ -232,11 +265,16 @@ export function buildCsvContent(expenses) {
     'Сума (грн)',
     'Рахунок',
     'Коментар',
-    'Спліт'
+    'Спліт',
+    'Тип'
   ];
   const rows = [headers.map((h) => csvSafeCell(h, false)).join(',')];
 
   (Array.isArray(expenses) ? expenses : []).forEach((exp) => {
+    const typeLabel = getTxTypeLabel(exp.type);
+    const walletCell = exp.type === 'transfer' && exp.toWallet
+      ? `${exp.wallet || ''} → ${exp.toWallet}`
+      : (exp.wallet || '');
     (exp.items || []).forEach((item) => {
       const amountStr = (item.amountCents / 100).toFixed(2);
       rows.push(
@@ -246,9 +284,10 @@ export function buildCsvContent(expenses) {
           csvSafeCell(item.categoryName, false),
           csvSafeCell(item.subcategory || '', false),
           csvSafeCell(amountStr, true),
-          csvSafeCell(exp.wallet || '', false),
+          csvSafeCell(walletCell, false),
           csvSafeCell(exp.comment || '', false),
-          csvSafeCell(exp.isSplit ? 'Так' : 'Ні', false)
+          csvSafeCell(exp.isSplit ? 'Так' : 'Ні', false),
+          csvSafeCell(typeLabel, false)
         ].join(',')
       );
     });

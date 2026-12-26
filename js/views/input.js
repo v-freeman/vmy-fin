@@ -1,19 +1,38 @@
 import ExpenseDB from '../db.js';
-import { MAX_SPLIT_PARTS, MIN_SPLIT_PARTS } from '../constants.js';
+import {
+  MAX_SPLIT_PARTS,
+  MIN_SPLIT_PARTS,
+  INCOME_SOURCES,
+  SUPPORTED_CURRENCIES,
+  CURRENCY_SYMBOLS,
+  DEFAULT_FX_RATES
+} from '../constants.js';
 import {
   escapeHtml,
   getLocalTodayISO,
   getLocalDateWithOffset,
   getLocalMonthISO,
   formatMoney,
+  formatSensitiveMoney,
   centsToExpr,
   formatExpressionDisplay,
   extractTags,
   getPopularTags,
-  toggleTagInText
+  toggleTagInText,
+  triggerHaptic
 } from '../utils.js';
-import { evaluateExpression, applyKeypadKey, computeSplitSummary } from '../calculator.js';
-import { state, getCategoryById, computeBudgetMetrics } from '../state.js';
+import {
+  evaluateExpression,
+  applyKeypadKey,
+  convertCurrencyToUahCents,
+  computeSplitSummary
+} from '../calculator.js';
+import {
+  state,
+  getCategoryById,
+  computeFullBudgetOverview,
+  computeWalletBalances
+} from '../state.js';
 import { showToast } from '../ui.js';
 import { getCategoryIllustrationSvg, CARD_ARROW_SVG, CARD_CHECK_SVG } from '../illustrations.js';
 
@@ -31,9 +50,16 @@ export function getSplitSummary() {
 }
 
 export function enterSplitMode() {
+  if (state.txType !== 'expense') return;
   const currentEval = evaluateExpression(state.expression);
+  const baseUahCents = convertCurrencyToUahCents(
+    Math.max(0, currentEval.totalCents),
+    state.inputCurrency,
+    state.settings.fxRates
+  );
+  state.inputCurrency = 'UAH';
   state.isSplit = true;
-  state.splitTotalExpr = currentEval.totalCents > 0 ? centsToExpr(currentEval.totalCents) : '0';
+  state.splitTotalExpr = baseUahCents > 0 ? centsToExpr(baseUahCents) : '0';
 
   const first = createEmptySplitPart();
   first.categoryId = state.selectedCategoryId;
@@ -41,7 +67,7 @@ export function enterSplitMode() {
   const second = createEmptySplitPart();
 
   state.splitParts = [first, second];
-  state.splitTarget = currentEval.totalCents > 0 ? 0 : 'total';
+  state.splitTarget = baseUahCents > 0 ? 0 : 'total';
   renderInputTab();
 }
 
@@ -84,31 +110,67 @@ export function getActiveSplitPartIndexForCategory() {
   return unassignedIdx !== -1 ? unassignedIdx : 0;
 }
 
+export function setTxType(type) {
+  const next = type === 'income' || type === 'transfer' ? type : 'expense';
+  if (next !== 'expense' && state.isSplit) {
+    exitSplitMode();
+  }
+  state.txType = next;
+  if (next === 'transfer') {
+    const wallets = state.settings.wallets || [];
+    if (!wallets.includes(state.selectedWallet)) state.selectedWallet = wallets[0] || '';
+    if (!wallets.includes(state.transferToWallet) || state.transferToWallet === state.selectedWallet) {
+      state.transferToWallet = wallets.find((w) => w !== state.selectedWallet) || wallets[0] || '';
+    }
+  }
+  renderInputTab();
+}
+
+export function cycleCurrency() {
+  if (state.isSplit) {
+    showToast('Валютний ввід доступний у звичайному режимі.');
+    return;
+  }
+  const idx = SUPPORTED_CURRENCIES.indexOf(state.inputCurrency);
+  state.inputCurrency = SUPPORTED_CURRENCIES[(idx + 1) % SUPPORTED_CURRENCIES.length];
+  renderInputTab();
+}
+
+function getCurrentBudgetOverview() {
+  const currentMonth = getLocalMonthISO();
+  return computeFullBudgetOverview(
+    state.expenses,
+    state.categories,
+    state.settings.budgetConfig,
+    state.settings.recurringItems,
+    currentMonth
+  );
+}
+
 export function renderInputBudgetBar() {
   const bar = document.getElementById('inputBudgetBar');
   if (!bar) return;
 
-  const currentMonth = getLocalMonthISO();
-  const monthTotalCents = state.expenses
-    .filter((e) => String(e.date || '').startsWith(currentMonth))
-    .reduce((sum, e) => sum + (e.amountCents || 0), 0);
-
-  const metrics = computeBudgetMetrics(monthTotalCents, state.settings.monthlyBudgetCents, currentMonth);
-  if (!metrics) {
+  const overview = getCurrentBudgetOverview();
+  if (!overview || overview.effectiveTotalCents <= 0) {
     bar.hidden = true;
     bar.innerHTML = '';
     return;
   }
 
+  const masked = Boolean(state.settings.privacyMask);
   bar.hidden = false;
-  bar.classList.toggle('is-over', metrics.isOver);
-  const clampedPct = Math.max(0, Math.min(100, metrics.usedPct));
-  const labelText = metrics.isOver
-    ? `Перевищення: ${formatMoney(Math.abs(metrics.remainingCents))}`
-    : `Залишок бюджету: ${formatMoney(metrics.remainingCents)}`;
-  const dailyText = metrics.isCurrentMonth && !metrics.isOver
-    ? `~${formatMoney(metrics.safeDailyCents)}/день`
-    : `${metrics.usedPct.toFixed(0)}%`;
+  bar.classList.toggle('is-over', overview.isOver);
+  const clampedPct = Math.max(0, Math.min(100, overview.usedPct));
+  const fillClass = overview.isOver
+    ? 'progress-fill--over'
+    : (overview.usedPct >= 85 ? 'progress-fill--warn' : 'progress-fill--ok');
+  const labelText = overview.isOver
+    ? `Перевищення: ${formatSensitiveMoney(Math.abs(overview.remainingCents), masked)}`
+    : `Залишок бюджету: ${formatSensitiveMoney(overview.remainingCents, masked)}`;
+  const dailyText = overview.isCurrentMonth && !overview.isOver
+    ? `~${formatSensitiveMoney(overview.safeDailyCents, masked)}/день`
+    : `${overview.usedPct.toFixed(0)}%`;
 
   bar.innerHTML = `
     <span class="budget-pill__row">
@@ -116,9 +178,144 @@ export function renderInputBudgetBar() {
       <span>${escapeHtml(dailyText)}</span>
     </span>
     <span class="progress-track progress-track--thin">
-      <span class="progress-fill ${metrics.isOver ? 'progress-fill--over' : ''}" style="display:block;width:${clampedPct.toFixed(1)}%"></span>
+      <span class="progress-fill ${fillClass}" style="display:block;width:${clampedPct.toFixed(1)}%"></span>
     </span>
   `;
+}
+
+function renderPendingRecurringBanner() {
+  const banner = document.getElementById('pendingRecurringBanner');
+  if (!banner) return;
+
+  const today = getLocalTodayISO();
+  const currentMonth = today.slice(0, 7);
+  const todayDay = Number(today.slice(8, 10)) || 1;
+  const overview = getCurrentBudgetOverview();
+  const due = overview.recurringRows
+    .filter((r) => !r.isPaid && (r.dayOfMonth || 1) <= todayDay)
+    .slice(0, 3);
+
+  if (due.length === 0 || state.editingId) {
+    banner.hidden = true;
+    banner.innerHTML = '';
+    return;
+  }
+
+  const masked = Boolean(state.settings.privacyMask);
+  banner.hidden = false;
+  banner.innerHTML = due
+    .map(
+      (rec) => `
+      <div class="pending-rec-row">
+        <span>Очікує оплати: ${escapeHtml(rec.title)} (${escapeHtml(formatSensitiveMoney(rec.amountCents, masked))})</span>
+        <button type="button" class="pending-rec-btn" data-action="pay-recurring" data-id="${escapeHtml(rec.id)}" data-month="${escapeHtml(currentMonth)}">Провести ✓</button>
+      </div>
+    `
+    )
+    .join('');
+}
+
+export function renderQuickTemplatesBar() {
+  const bar = document.getElementById('quickTemplatesBar');
+  if (!bar) return;
+
+  const templates = state.settings.quickTemplates || [];
+  if (templates.length === 0 || state.txType !== 'expense' || state.editingId) {
+    bar.hidden = true;
+    bar.innerHTML = '';
+    return;
+  }
+
+  bar.hidden = false;
+  bar.innerHTML = templates
+    .map(
+      (tpl) => `
+      <div class="tpl-chip-wrap">
+        <button type="button" class="tpl-chip" data-action="apply-template" data-id="${escapeHtml(tpl.id)}">
+          <span>${escapeHtml(tpl.title)}</span>
+          <span class="tpl-chip__amt">${escapeHtml(formatMoney(tpl.amountCents))}</span>
+        </button>
+        <button type="button" class="tpl-chip-del" data-action="delete-template" data-id="${escapeHtml(tpl.id)}" aria-label="Видалити шаблон ${escapeHtml(tpl.title)}">✕</button>
+      </div>
+    `
+    )
+    .join('');
+}
+
+function renderFxBar(rawEval) {
+  const bar = document.getElementById('fxRateBar');
+  const rateCodeEl = document.getElementById('fxRateCode');
+  const rateInput = document.getElementById('fxRateInput');
+  const convEl = document.getElementById('fxConvertedPreview');
+  const curBtn = document.getElementById('currencyCycleBtn');
+  const symEl = document.getElementById('amountCurrencySymbol');
+
+  const cur = state.inputCurrency || 'UAH';
+  const sym = CURRENCY_SYMBOLS[cur] || '₴';
+  if (symEl) symEl.textContent = sym;
+  if (curBtn) {
+    curBtn.textContent = sym;
+    curBtn.classList.toggle('is-fx', cur !== 'UAH');
+  }
+
+  if (!bar) return;
+  if (cur === 'UAH' || state.isSplit) {
+    bar.hidden = true;
+    return;
+  }
+
+  bar.hidden = false;
+  if (rateCodeEl) rateCodeEl.textContent = cur;
+  const fxRates = state.settings.fxRates || DEFAULT_FX_RATES;
+  const rateCents = Number(fxRates[cur]) || DEFAULT_FX_RATES[cur];
+  if (rateInput && document.activeElement !== rateInput) {
+    rateInput.value = centsToExpr(rateCents);
+  }
+  const uahCents = convertCurrencyToUahCents(Math.max(0, rawEval.totalCents), cur, fxRates);
+  if (convEl) {
+    convEl.textContent = `= ${formatMoney(uahCents)}`;
+  }
+}
+
+function renderBudgetLiveWarning(uahCents) {
+  const warnEl = document.getElementById('budgetLiveWarning');
+  if (!warnEl) return;
+
+  if (state.txType !== 'expense' || state.isSplit || uahCents <= 0 || !state.selectedCategoryId) {
+    warnEl.hidden = true;
+    warnEl.textContent = '';
+    return;
+  }
+
+  const overview = getCurrentBudgetOverview();
+  const row = overview.categoryRows.find((r) => r.categoryId === state.selectedCategoryId);
+  if (!row || row.limitCents <= 0) {
+    warnEl.hidden = true;
+    warnEl.textContent = '';
+    return;
+  }
+
+  let effectiveSpent = row.spentCents;
+  if (state.editingId) {
+    const oldExp = state.expenses.find((e) => e.id === state.editingId);
+    if (oldExp && (!oldExp.type || oldExp.type === 'expense')) {
+      (oldExp.items || []).forEach((it) => {
+        if (it.categoryId === state.selectedCategoryId) {
+          effectiveSpent -= it.amountCents || 0;
+        }
+      });
+    }
+  }
+
+  const projected = effectiveSpent + uahCents;
+  if (projected > row.limitCents) {
+    const overBy = projected - row.limitCents;
+    warnEl.hidden = false;
+    warnEl.textContent = `⚠ Ліміт «${row.name}» буде перевищено на ${formatMoney(overBy)}`;
+  } else {
+    warnEl.hidden = true;
+    warnEl.textContent = '';
+  }
 }
 
 export function renderInputTab() {
@@ -127,31 +324,85 @@ export function renderInputTab() {
   const splitContainer = document.getElementById('splitContainer');
   const splitToggleBtn = document.getElementById('splitToggleBtn');
   const saveBtn = document.getElementById('saveExpenseBtn');
+  const saveTplBtn = document.getElementById('saveTemplateBtn');
+  const amountLabel = document.getElementById('amountLabel');
 
-  editBanner.hidden = !state.editingId;
-  saveBtn.textContent = state.editingId ? 'Оновити запис' : 'Зберегти';
+  const isExpense = state.txType === 'expense';
+  const isIncome = state.txType === 'income';
+  const isTransfer = state.txType === 'transfer';
+
+  document.querySelectorAll('#txTypeSegmented .seg-btn').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.type === state.txType);
+  });
+
+  if (editBanner) editBanner.hidden = !state.editingId;
+  if (saveBtn) {
+    if (state.editingId) saveBtn.textContent = 'Оновити запис';
+    else if (isIncome) saveBtn.textContent = 'Зберегти дохід';
+    else if (isTransfer) saveBtn.textContent = 'Виконати переказ';
+    else saveBtn.textContent = 'Зберегти';
+  }
+  if (saveTplBtn) saveTplBtn.hidden = !isExpense || state.isSplit;
+
+  if (amountLabel) {
+    amountLabel.textContent = isIncome ? 'Сума доходу' : (isTransfer ? 'Сума переказу' : 'Сума');
+  }
+  if (splitToggleBtn) {
+    splitToggleBtn.hidden = !isExpense;
+    splitToggleBtn.setAttribute('aria-pressed', state.isSplit ? 'true' : 'false');
+  }
 
   singleAmountBox.hidden = state.isSplit;
   splitContainer.hidden = !state.isSplit;
-  splitToggleBtn.setAttribute('aria-pressed', state.isSplit ? 'true' : 'false');
 
   if (!state.isSplit) {
     const ev = evaluateExpression(state.expression);
     document.getElementById('amountExpression').textContent = formatExpressionDisplay(state.expression);
     const previewEl = document.getElementById('amountPreview');
+    const sym = CURRENCY_SYMBOLS[state.inputCurrency] || '₴';
     if (ev.hasOperator && ev.isValid) {
-      previewEl.textContent = `= ${formatMoney(ev.totalCents)}`;
+      previewEl.textContent =
+        state.inputCurrency === 'UAH'
+          ? `= ${formatMoney(ev.totalCents)}`
+          : `= ${(ev.totalCents / 100).toFixed(2).replace(/\.00$/, '')} ${sym}`;
       previewEl.hidden = false;
     } else {
       previewEl.hidden = true;
     }
+    renderFxBar(ev);
+    const uahCents = convertCurrencyToUahCents(
+      Math.max(0, ev.totalCents),
+      state.inputCurrency,
+      state.settings.fxRates
+    );
+    renderBudgetLiveWarning(uahCents);
   } else {
     renderSplitPanel();
+    renderFxBar({ totalCents: 0 });
+    renderBudgetLiveWarning(0);
   }
 
+  const catSection = document.getElementById('categorySection');
+  const subSection = document.getElementById('subcategorySection');
+  const incSection = document.getElementById('incomeSourceSection');
+  const trSection = document.getElementById('transferWalletsSection');
+  const walletSection = document.getElementById('walletSection');
+
+  if (catSection) catSection.hidden = !isExpense;
+  if (subSection && !isExpense) subSection.hidden = true;
+  if (incSection) incSection.hidden = !isIncome;
+  if (trSection) trSection.hidden = !isTransfer;
+  if (walletSection) walletSection.hidden = isTransfer || !state.settings.walletsEnabled;
+
   renderInputBudgetBar();
-  renderCategoryAndSubcategory();
-  renderWallets();
+  renderPendingRecurringBanner();
+  renderQuickTemplatesBar();
+
+  if (isExpense) renderCategoryAndSubcategory();
+  if (isIncome) renderIncomeSources();
+  if (isTransfer) renderTransferWallets();
+  if (!isTransfer) renderWallets();
+
   renderQuickDates();
   renderPopularTags();
 }
@@ -255,10 +506,21 @@ export function renderCategoryAndSubcategory() {
     hintEl.hidden = true;
   }
 
+  const overview = getCurrentBudgetOverview();
+  const masked = Boolean(state.settings.privacyMask);
   const gridEl = document.getElementById('categoryGrid');
   gridEl.innerHTML = state.categories
     .map((cat) => {
       const selected = cat.id === activeCategoryId;
+      const bRow = overview.categoryRows.find((r) => r.categoryId === cat.id);
+      let budgetHintHtml = '';
+      if (bRow && bRow.limitCents > 0) {
+        const txt = bRow.status === 'over'
+          ? `−${formatSensitiveMoney(Math.abs(bRow.remainingCents), masked)}`
+          : `ще ${formatSensitiveMoney(bRow.remainingCents, masked)}`;
+        const cls = bRow.status === 'over' ? 'is-over' : (bRow.status === 'warn' ? 'is-warn' : '');
+        budgetHintHtml = `<span class="cat-card__budget ${cls}">${escapeHtml(txt)}</span>`;
+      }
       return `
         <button
           type="button"
@@ -267,7 +529,10 @@ export function renderCategoryAndSubcategory() {
           data-id="${escapeHtml(cat.id)}"
           aria-pressed="${selected ? 'true' : 'false'}"
         >
-          <span class="cat-card__title">${escapeHtml(cat.name)}</span>
+          <span class="cat-card__head">
+            <span class="cat-card__title">${escapeHtml(cat.name)}</span>
+            ${budgetHintHtml}
+          </span>
           <span class="cat-card__arrow" aria-hidden="true">${selected ? CARD_CHECK_SVG : CARD_ARROW_SVG}</span>
           <span class="cat-card__art" aria-hidden="true">${getCategoryIllustrationSvg(cat)}</span>
         </button>
@@ -279,7 +544,7 @@ export function renderCategoryAndSubcategory() {
   const subGrid = document.getElementById('subcategoryGrid');
   const selectedCat = getCategoryById(activeCategoryId);
 
-  if (selectedCat && selectedCat.subcategories && selectedCat.subcategories.length > 0) {
+  if (state.txType === 'expense' && selectedCat && selectedCat.subcategories && selectedCat.subcategories.length > 0) {
     subSection.hidden = false;
     subGrid.innerHTML = selectedCat.subcategories
       .map((sub) => {
@@ -301,10 +566,54 @@ export function renderCategoryAndSubcategory() {
   }
 }
 
+function renderIncomeSources() {
+  const grid = document.getElementById('incomeSourceGrid');
+  if (!grid) return;
+  grid.innerHTML = INCOME_SOURCES.map((src) => {
+    const selected = src === state.selectedIncomeSource;
+    return `
+      <button
+        type="button"
+        class="chip-btn ${selected ? 'is-selected' : ''}"
+        data-action="select-income-source"
+        data-name="${escapeHtml(src)}"
+        aria-pressed="${selected ? 'true' : 'false'}"
+      >${escapeHtml(src)}</button>
+    `;
+  }).join('');
+}
+
+function renderTransferWallets() {
+  const fromGrid = document.getElementById('transferFromGrid');
+  const toGrid = document.getElementById('transferToGrid');
+  if (!fromGrid || !toGrid) return;
+
+  const wallets = state.settings.wallets || [];
+  const { balances } = computeWalletBalances(state.expenses, state.settings);
+  const masked = Boolean(state.settings.privacyMask);
+
+  const renderBtn = (w, selected, action) => `
+    <button
+      type="button"
+      class="tile-btn wallet-btn-stacked ${selected ? 'is-selected' : ''}"
+      data-action="${action}"
+      data-name="${escapeHtml(w)}"
+      aria-pressed="${selected ? 'true' : 'false'}"
+    >
+      <span>${escapeHtml(w)}</span>
+      <span class="wallet-btn__bal">${escapeHtml(formatSensitiveMoney(balances[w] || 0, masked))}</span>
+    </button>
+  `;
+
+  fromGrid.innerHTML = wallets.map((w) => renderBtn(w, w === state.selectedWallet, 'select-transfer-from')).join('');
+  toGrid.innerHTML = wallets.map((w) => renderBtn(w, w === state.transferToWallet, 'select-transfer-to')).join('');
+}
+
 export function renderWallets() {
   const section = document.getElementById('walletSection');
   const grid = document.getElementById('walletGrid');
-  if (!state.settings.walletsEnabled) {
+  if (!section || !grid) return;
+  if (!state.settings.walletsEnabled || state.txType === 'transfer') {
     section.hidden = true;
     return;
   }
@@ -314,17 +623,25 @@ export function renderWallets() {
     state.selectedWallet = wallets[0] || '';
   }
 
+  const { balances } = computeWalletBalances(state.expenses, state.settings);
+  const masked = Boolean(state.settings.privacyMask);
+  const showBal = state.expenses.some((e) => e.type === 'income' || e.type === 'transfer') ||
+    Object.values(state.settings.walletInitialBalances || {}).some((v) => Number(v) !== 0);
+
   grid.innerHTML = wallets
     .map((wallet) => {
       const selected = wallet === state.selectedWallet;
       return `
         <button
           type="button"
-          class="tile-btn ${selected ? 'is-selected' : ''}"
+          class="tile-btn ${showBal ? 'wallet-btn-stacked' : ''} ${selected ? 'is-selected' : ''}"
           data-action="select-wallet"
           data-name="${escapeHtml(wallet)}"
           aria-pressed="${selected ? 'true' : 'false'}"
-        >${escapeHtml(wallet)}</button>
+        >
+          <span>${escapeHtml(wallet)}</span>
+          ${showBal ? `<span class="wallet-btn__bal">${escapeHtml(formatSensitiveMoney(balances[wallet] || 0, masked))}</span>` : ''}
+        </button>
       `;
     })
     .join('');
@@ -389,6 +706,7 @@ export function handleTogglePopularTag(tag) {
 }
 
 export function handleKeypadPress(key) {
+  triggerHaptic(state.settings.hapticsEnabled !== false, 10);
   if (!state.isSplit) {
     state.expression = applyKeypadKey(state.expression, key);
     renderInputTab();
@@ -424,10 +742,74 @@ export function handleFillRemainder() {
   renderCategoryAndSubcategory();
 }
 
+export async function saveCurrentAsTemplate() {
+  if (state.txType !== 'expense' || state.isSplit) return;
+  const ev = evaluateExpression(state.expression);
+  if (!ev.isValid || ev.totalCents <= 0) {
+    showToast('Введіть суму для шаблону.');
+    return;
+  }
+  const uahCents = convertCurrencyToUahCents(ev.totalCents, state.inputCurrency, state.settings.fxRates);
+  const cat = getCategoryById(state.selectedCategoryId);
+  if (!cat) {
+    showToast('Оберіть категорію.');
+    return;
+  }
+  const comment = document.getElementById('expenseComment').value.trim();
+  const title = comment
+    ? comment.replace(/#[\p{L}\p{N}_-]+/gu, '').trim() || comment
+    : (state.selectedSubcategory || cat.name);
+
+  const tpl = {
+    id: ExpenseDB.generateId('tpl'),
+    title: title.slice(0, 28),
+    amountCents: uahCents,
+    categoryId: cat.id,
+    categoryName: cat.name,
+    subcategory: state.selectedSubcategory || '',
+    wallet: state.settings.walletsEnabled ? (state.selectedWallet || '') : '',
+    comment
+  };
+
+  const next = (state.settings.quickTemplates || []).concat(tpl).slice(-24);
+  state.settings.quickTemplates = next;
+  await ExpenseDB.saveSetting('quickTemplates', next);
+  renderQuickTemplatesBar();
+  showToast(`Шаблон «${tpl.title}» збережено`);
+}
+
+export function applyQuickTemplate(tplId) {
+  const tpl = (state.settings.quickTemplates || []).find((t) => t.id === tplId);
+  if (!tpl) return;
+  state.txType = 'expense';
+  state.isSplit = false;
+  state.inputCurrency = 'UAH';
+  state.expression = centsToExpr(tpl.amountCents);
+  const cat = getCategoryById(tpl.categoryId) || state.categories.find((c) => c.name === tpl.categoryName);
+  if (cat) {
+    state.selectedCategoryId = cat.id;
+    state.selectedSubcategory = tpl.subcategory || '';
+  }
+  if (tpl.wallet && state.settings.wallets.includes(tpl.wallet)) {
+    state.selectedWallet = tpl.wallet;
+  }
+  document.getElementById('expenseComment').value = tpl.comment || '';
+  renderInputTab();
+  showToast(`Шаблон: ${tpl.title}`);
+}
+
+export async function deleteQuickTemplate(tplId) {
+  const next = (state.settings.quickTemplates || []).filter((t) => t.id !== tplId);
+  state.settings.quickTemplates = next;
+  await ExpenseDB.saveSetting('quickTemplates', next);
+  renderQuickTemplatesBar();
+}
+
 export function resetInputForm() {
   state.editingId = null;
   state.editingCreatedAt = null;
   state.expression = '0';
+  state.inputCurrency = 'UAH';
   state.isSplit = false;
   state.splitTotalExpr = '0';
   state.splitParts = [];
@@ -445,9 +827,27 @@ export function resetInputForm() {
 function populateFormFromExpense(exp, { asCopy = false } = {}) {
   state.editingId = asCopy ? null : exp.id;
   state.editingCreatedAt = asCopy ? null : exp.createdAt;
+  state.inputCurrency = 'UAH';
+  state.txType = exp.type === 'income' || exp.type === 'transfer' ? exp.type : 'expense';
   document.getElementById('expenseDate').value = asCopy ? getLocalTodayISO() : exp.date;
   document.getElementById('expenseComment').value = exp.comment || '';
   state.selectedWallet = exp.wallet || state.settings.defaultWallet || (state.settings.wallets[0] || '');
+
+  if (state.txType === 'income') {
+    state.isSplit = false;
+    state.splitParts = [];
+    state.expression = centsToExpr(exp.amountCents);
+    state.selectedIncomeSource = exp.incomeSource || (exp.items[0] && exp.items[0].categoryName) || INCOME_SOURCES[0];
+    return;
+  }
+
+  if (state.txType === 'transfer') {
+    state.isSplit = false;
+    state.splitParts = [];
+    state.expression = centsToExpr(exp.amountCents);
+    state.transferToWallet = exp.toWallet || (exp.items[0] && exp.items[0].subcategory) || (state.settings.wallets[1] || state.settings.wallets[0] || '');
+    return;
+  }
 
   if (exp.isSplit && Array.isArray(exp.items) && exp.items.length > 1) {
     state.isSplit = true;
@@ -509,83 +909,145 @@ export async function handleSaveExpense(onSavedCallback) {
   }
 
   const comment = document.getElementById('expenseComment').value.trim();
-  const wallet = state.settings.walletsEnabled ? (state.selectedWallet || '') : '';
-  let items = [];
+  const now = Date.now();
+  const isEditing = Boolean(state.editingId);
+  const baseId = isEditing ? state.editingId : ExpenseDB.generateId('exp');
+  const createdAt = isEditing && state.editingCreatedAt ? state.editingCreatedAt : now;
 
-  if (!state.isSplit) {
+  let record = null;
+
+  if (state.txType === 'income' || state.txType === 'transfer') {
     const ev = evaluateExpression(state.expression);
     if (!ev.isValid || ev.totalCents <= 0) {
       showToast('Введіть суму більше 0.');
       return;
     }
-    const cat = getCategoryById(state.selectedCategoryId);
-    if (!cat) {
-      showToast('Оберіть категорію.');
-      return;
-    }
-    items = [
-      {
-        categoryId: cat.id,
-        categoryName: cat.name,
-        subcategory: state.selectedSubcategory || '',
-        amountCents: ev.totalCents,
-        amount: ev.totalCents / 100
-      }
-    ];
-  } else {
-    const summary = getSplitSummary();
-    if (summary.totalCents <= 0) {
-      showToast('Вкажіть загальну суму чека.');
-      return;
-    }
-    if (summary.remainderCents !== 0) {
-      showToast('Залишок має дорівнювати 0 ₴.');
-      return;
-    }
-    for (let i = 0; i < state.splitParts.length; i++) {
-      const part = state.splitParts[i];
-      const partCents = summary.partEvals[i].totalCents;
-      if (partCents <= 0) {
-        showToast(`Вкажіть суму для частини ${i + 1}.`);
-        return;
-      }
-      const cat = getCategoryById(part.categoryId);
-      if (!cat) {
-        showToast(`Оберіть категорію для частини ${i + 1}.`);
-        return;
-      }
-      items.push({
-        categoryId: cat.id,
-        categoryName: cat.name,
-        subcategory: part.subcategory || '',
-        amountCents: partCents,
-        amount: partCents / 100
-      });
-    }
-  }
+    const isFx = state.inputCurrency !== 'UAH';
+    const fxRates = state.settings.fxRates || DEFAULT_FX_RATES;
+    const rateCents = isFx ? (Number(fxRates[state.inputCurrency]) || DEFAULT_FX_RATES[state.inputCurrency]) : 0;
+    const uahCents = convertCurrencyToUahCents(ev.totalCents, state.inputCurrency, fxRates);
+    const currencyMeta = isFx ? { code: state.inputCurrency, originalCents: ev.totalCents, rateCents } : null;
 
-  const totalCents = items.reduce((sum, item) => sum + item.amountCents, 0);
-  const now = Date.now();
-  const isEditing = Boolean(state.editingId);
-  const record = {
-    id: isEditing ? state.editingId : ExpenseDB.generateId('exp'),
-    date: dateVal,
-    amountCents: totalCents,
-    amount: totalCents / 100,
-    isSplit: items.length > 1,
-    items,
-    wallet,
-    comment,
-    createdAt: isEditing && state.editingCreatedAt ? state.editingCreatedAt : now,
-    updatedAt: now
-  };
+    if (state.txType === 'income') {
+      const wallet = state.settings.walletsEnabled ? (state.selectedWallet || '') : '';
+      record = {
+        id: baseId,
+        type: 'income',
+        date: dateVal,
+        amountCents: uahCents,
+        amount: uahCents / 100,
+        wallet,
+        incomeSource: state.selectedIncomeSource || INCOME_SOURCES[0],
+        comment,
+        currencyMeta,
+        createdAt,
+        updatedAt: now
+      };
+    } else {
+      if (!state.selectedWallet || !state.transferToWallet || state.selectedWallet === state.transferToWallet) {
+        showToast('Оберіть різні рахунки для переказу.');
+        return;
+      }
+      record = {
+        id: baseId,
+        type: 'transfer',
+        date: dateVal,
+        amountCents: uahCents,
+        amount: uahCents / 100,
+        wallet: state.selectedWallet,
+        toWallet: state.transferToWallet,
+        comment,
+        currencyMeta,
+        createdAt,
+        updatedAt: now
+      };
+    }
+  } else {
+    const wallet = state.settings.walletsEnabled ? (state.selectedWallet || '') : '';
+    let items = [];
+    let currencyMeta = null;
+
+    if (!state.isSplit) {
+      const ev = evaluateExpression(state.expression);
+      if (!ev.isValid || ev.totalCents <= 0) {
+        showToast('Введіть суму більше 0.');
+        return;
+      }
+      const cat = getCategoryById(state.selectedCategoryId);
+      if (!cat) {
+        showToast('Оберіть категорію.');
+        return;
+      }
+      const isFx = state.inputCurrency !== 'UAH';
+      const fxRates = state.settings.fxRates || DEFAULT_FX_RATES;
+      const rateCents = isFx ? (Number(fxRates[state.inputCurrency]) || DEFAULT_FX_RATES[state.inputCurrency]) : 0;
+      const uahCents = convertCurrencyToUahCents(ev.totalCents, state.inputCurrency, fxRates);
+      currencyMeta = isFx ? { code: state.inputCurrency, originalCents: ev.totalCents, rateCents } : null;
+
+      items = [
+        {
+          categoryId: cat.id,
+          categoryName: cat.name,
+          subcategory: state.selectedSubcategory || '',
+          amountCents: uahCents,
+          amount: uahCents / 100
+        }
+      ];
+    } else {
+      const summary = getSplitSummary();
+      if (summary.totalCents <= 0) {
+        showToast('Вкажіть загальну суму чека.');
+        return;
+      }
+      if (summary.remainderCents !== 0) {
+        showToast('Залишок має дорівнювати 0 ₴.');
+        return;
+      }
+      for (let i = 0; i < state.splitParts.length; i++) {
+        const part = state.splitParts[i];
+        const partCents = summary.partEvals[i].totalCents;
+        if (partCents <= 0) {
+          showToast(`Вкажіть суму для частини ${i + 1}.`);
+          return;
+        }
+        const cat = getCategoryById(part.categoryId);
+        if (!cat) {
+          showToast(`Оберіть категорію для частини ${i + 1}.`);
+          return;
+        }
+        items.push({
+          categoryId: cat.id,
+          categoryName: cat.name,
+          subcategory: part.subcategory || '',
+          amountCents: partCents,
+          amount: partCents / 100
+        });
+      }
+    }
+
+    const totalCents = items.reduce((sum, item) => sum + item.amountCents, 0);
+    record = {
+      id: baseId,
+      type: 'expense',
+      date: dateVal,
+      amountCents: totalCents,
+      amount: totalCents / 100,
+      isSplit: items.length > 1,
+      items,
+      wallet,
+      comment,
+      currencyMeta,
+      createdAt,
+      updatedAt: now
+    };
+  }
 
   try {
     await ExpenseDB.saveExpense(record);
     state.expenses = await ExpenseDB.getAllExpenses();
     resetInputForm();
     if (typeof onSavedCallback === 'function') onSavedCallback();
-    showToast(isEditing ? 'Запис оновлено' : `Збережено: ${formatMoney(totalCents)}`);
+    showToast(isEditing ? 'Запис оновлено' : `Збережено: ${formatMoney(record.amountCents)}`);
   } catch (err) {
     showToast(err && err.message ? err.message : 'Не вдалося зберегти запис.');
   }

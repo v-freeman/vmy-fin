@@ -1,19 +1,34 @@
-import { evaluateExpression, applyKeypadKey, computeSplitSummary } from './calculator.js';
+import {
+  evaluateExpression,
+  applyKeypadKey,
+  convertCurrencyToUahCents,
+  computeSplitSummary
+} from './calculator.js';
 import {
   csvSafeCell,
   buildCsvContent,
   extractTags,
   getPopularTags,
   toggleTagInText,
-  getDaysInMonth
+  getDaysInMonth,
+  formatSensitiveMoney
 } from './utils.js';
 import {
+  isExpenseRecord,
   matchesHistoryFilter,
   getMatchingExpenseCents,
   getFilteredHistoryExpenses,
   computeMonthComparison,
-  computeBudgetMetrics
+  computeBudgetMetrics,
+  getEffectiveMonthBudget,
+  computeFullBudgetOverview,
+  computeWalletBalances,
+  computeCashflowMetrics,
+  computeDailySpendingSeries,
+  computeSixMonthTrend,
+  computeTagAnalytics
 } from './state.js';
+import { hashPin } from './security.js';
 import ExpenseDB from './db.js';
 import {
   ILLUSTRATION_OPTIONS,
@@ -343,6 +358,187 @@ const tests = [
     const updated = allCats.find((c) => c.id === 'cat_custom_icon');
     assertEqual(updated.name, 'Бізнес', 'назва оновлена');
     assertEqual(updated.icon, 'work', 'icon збережено при перейменуванні без поля icon');
+  }],
+
+  // === 6. Multiplication, FX Conversion & Privacy ===
+  ['calculator: пріоритет множення × та клавіатура *', () => {
+    const res = evaluateExpression('100 + 3 * 45.50');
+    assertEqual(res.isValid, true, 'isValid');
+    assertEqual(res.totalCents, 23650, '100 + 136.50 = 236.50');
+    assertEqual(res.hasOperator, true, 'hasOperator');
+
+    const res2 = evaluateExpression('2,5 × 40 - 10');
+    assertEqual(res2.totalCents, 9000, '2.5 * 40 - 10 = 90');
+
+    assertEqual(applyKeypadKey('0', '*'), '0', 'не дозволяє * на початку');
+    assertEqual(applyKeypadKey('12+', '*'), '12*', 'заміна оператора на *');
+    assertEqual(applyKeypadKey('3*45.5', '='), '136.5', 'обчислення =');
+    assertEqual(applyKeypadKey('10*', '.'), '10*0.', 'авто-нуль після *');
+  }],
+  ['calculator: конвертація валют convertCurrencyToUahCents', () => {
+    assertEqual(convertCurrencyToUahCents(2000, 'USD', { USD: 4150, EUR: 4500 }), 83000, '$20 -> 830 ₴');
+    assertEqual(convertCurrencyToUahCents(1000, 'EUR', { USD: 4150, EUR: 4500 }), 45000, '€10 -> 450 ₴');
+    assertEqual(convertCurrencyToUahCents(1234, 'UAH', { USD: 4150 }), 1234, 'UAH без змін');
+  }],
+  ['utils: formatSensitiveMoney маскує суми', () => {
+    assertEqual(formatSensitiveMoney(125000, true), '•••• ₴', 'замасковано з символом');
+    assertEqual(formatSensitiveMoney(125000, true, false), '••••', 'замасковано без символу');
+    assertTrue(formatSensitiveMoney(125000, false).includes('1') && formatSensitiveMoney(125000, false).includes('250'), 'відкрито');
+  }],
+
+  // === 7. Income/Transfer, Balances & Full Budgeting ===
+  ['state: доходи та перекази не спотворюють витрати у звіті', () => {
+    const ops = [
+      { type: 'expense', date: '2026-12-10', amountCents: 20000, wallet: 'Картка' },
+      { type: 'income', date: '2026-12-10', amountCents: 500000, wallet: 'Картка' },
+      { type: 'transfer', date: '2026-12-11', amountCents: 100000, wallet: 'Картка', toWallet: 'Готівка' }
+    ];
+    assertEqual(isExpenseRecord(ops[0]), true, 'expense');
+    assertEqual(isExpenseRecord(ops[1]), false, 'income');
+    assertEqual(isExpenseRecord(ops[2]), false, 'transfer');
+
+    const comp = computeMonthComparison(ops, '2026-12', '2026-12-15');
+    assertEqual(comp.monthTotalCents, 20000, 'тільки витрати');
+    assertEqual(comp.receiptCount, 1, 'тільки 1 витратний чек');
+
+    const cf = computeCashflowMetrics(ops, '2026-12');
+    assertEqual(cf.incomeCents, 500000, 'доходи');
+    assertEqual(cf.expenseCents, 20000, 'витрати');
+    assertEqual(cf.netCents, 480000, 'чистий залишок');
+    assertEqual(cf.transferCount, 1, 'кількість переказів');
+  }],
+  ['state: computeWalletBalances враховує початковий баланс, дохід, витрату і переказ', () => {
+    const settings = {
+      wallets: ['Картка', 'Готівка'],
+      walletInitialBalances: { 'Картка': 100000, 'Готівка': 20000 }
+    };
+    const ops = [
+      { type: 'income', amountCents: 50000, wallet: 'Картка' },
+      { type: 'expense', amountCents: 15000, wallet: 'Картка' },
+      { type: 'transfer', amountCents: 30000, wallet: 'Картка', toWallet: 'Готівка' }
+    ];
+    const { balances, totalBalanceCents } = computeWalletBalances(ops, settings);
+    assertEqual(balances['Картка'], 105000, 'Картка: 1000+500-150-300=1050');
+    assertEqual(balances['Готівка'], 50000, 'Готівка: 200+300=500');
+    assertEqual(totalBalanceCents, 155000, 'загальний баланс');
+  }],
+  ['state: getEffectiveMonthBudget та computeFullBudgetOverview', () => {
+    const cfg = {
+      baseTotalCents: 1000000,
+      baseCategories: { cat_food: 500000, cat_fun: 200000 },
+      monthlyOverrides: {
+        '2026-12': { totalCents: 1200000, categories: { cat_fun: 300000 } }
+      }
+    };
+    const effBase = getEffectiveMonthBudget(cfg, '2026-11');
+    assertEqual(effBase.effectiveTotalCents, 1000000, 'базовий тотал');
+    assertEqual(effBase.unallocatedCents, 300000, 'базовий резерв 10к - 7к');
+
+    const effOv = getEffectiveMonthBudget(cfg, '2026-12');
+    assertEqual(effOv.hasOverride, true, 'є перевизначення');
+    assertEqual(effOv.effectiveTotalCents, 1200000, 'перевизначений тотал');
+    assertEqual(effOv.categoryLimits.cat_fun, 300000, 'перевизначений ліміт Розваг');
+
+    const cats = [{ id: 'cat_food', name: 'Продукти' }, { id: 'cat_fun', name: 'Розваги' }];
+    const exps = [
+      { type: 'expense', date: '2026-12-10', amountCents: 450000, recurringId: 'rec_1', items: [{ categoryId: 'cat_food', categoryName: 'Продукти', amountCents: 450000 }] },
+      { type: 'expense', date: '2026-12-12', amountCents: 350000, items: [{ categoryId: 'cat_fun', categoryName: 'Розваги', amountCents: 350000 }] }
+    ];
+    const recs = [
+      { id: 'rec_1', title: 'Інтернет', amountCents: 30000, dayOfMonth: 5, active: true },
+      { id: 'rec_2', title: 'Мобільний', amountCents: 20000, dayOfMonth: 15, active: true }
+    ];
+    const ov = computeFullBudgetOverview(exps, cats, cfg, recs, '2026-12', '2026-12-20');
+    assertEqual(ov.categoryRows[0].status, 'warn', 'Продукти 90% -> warn');
+    assertEqual(ov.categoryRows[1].status, 'over', 'Розваги >100% -> over');
+    assertEqual(ov.recurringRows[0].isPaid, true, 'rec_1 оплачено');
+    assertEqual(ov.recurringRows[1].isPaid, false, 'rec_2 очікує');
+    assertEqual(ov.unpaidRecurringCents, 20000, 'сума неоплачених регулярних');
+  }],
+  ['state: графік по днях, 6-місячний тренд та аналітика за #тегами', () => {
+    const exps = [
+      { type: 'expense', date: '2026-12-05', amountCents: 10000, comment: '#сільпо їжа', items: [{ categoryName: 'Продукти', amountCents: 10000 }] },
+      { type: 'expense', date: '2026-12-05', amountCents: 5000, comment: '#Сільпо вода', items: [{ categoryName: 'Продукти', amountCents: 5000 }] },
+      { type: 'expense', date: '2026-11-12', amountCents: 20000, comment: '#відпустка', items: [{ categoryName: 'Розваги', amountCents: 20000 }] }
+    ];
+    const daily = computeDailySpendingSeries(exps, '2026-12');
+    assertEqual(daily.days.length, 31, '31 день у грудні');
+    assertEqual(daily.peakDay, 5, 'пік 5 числа');
+    assertEqual(daily.maxCents, 15000, 'сума пікового дня');
+
+    const trend = computeSixMonthTrend(exps, '2026-12', 'Продукти');
+    assertEqual(trend.months.length, 6, '6 місяців');
+    assertEqual(trend.months[5].cents, 15000, 'грудень Продукти');
+    assertEqual(trend.months[4].cents, 0, 'листопад без Продуктів');
+
+    const tags = computeTagAnalytics(exps, '2026-12');
+    assertEqual(tags.length, 1, '1 тег у грудні');
+    assertEqual(tags[0].totalCents, 15000, 'сума #сільпо');
+    assertEqual(tags[0].count, 2, '2 чеки');
+  }],
+  ['security: детермінований SHA-256 hashPin та відмова для некоректного PIN', async () => {
+    const h1 = await hashPin('1234');
+    const h2 = await hashPin('1234');
+    const h3 = await hashPin('4321');
+    assertEqual(h1, h2, 'однаковий хеш');
+    assertTrue(h1 !== h3, 'різні PIN -> різні хеші');
+    assertTrue(h1.length >= 16, 'достатня довжина хешу');
+    await assertRejects(() => hashPin('12'), 'закороткий PIN');
+  }],
+  ['db: income/transfer, sync при перейменуванні рахунку та гігієна securityConfig у бекапі', async () => {
+    await deleteTestDb();
+    await ExpenseDB.init(TEST_DB_NAME);
+
+    await ExpenseDB.saveSetting('walletInitialBalances', { 'Картка': 50000 });
+    await ExpenseDB.saveSetting('quickTemplates', [
+      { id: 'tpl_1', title: 'Кава', amountCents: 6000, categoryId: 'cat_food', categoryName: 'Продукти', wallet: 'Картка' }
+    ]);
+    await ExpenseDB.saveSetting('recurringItems', [
+      { id: 'rec_1', title: 'Net', amountCents: 30000, dayOfMonth: 1, categoryId: 'cat_subs', categoryName: 'Підписки', wallet: 'Картка', active: true }
+    ]);
+    await ExpenseDB.saveSetting('securityConfig', { pinHash: 'secret_hash', credentialId: 'cred_123' });
+
+    await ExpenseDB.saveExpense({
+      id: 'inc_1',
+      type: 'income',
+      date: '2026-12-01',
+      amountCents: 100000,
+      wallet: 'Картка',
+      incomeSource: 'Зарплата'
+    });
+    await ExpenseDB.saveExpense({
+      id: 'tr_1',
+      type: 'transfer',
+      date: '2026-12-02',
+      amountCents: 20000,
+      wallet: 'Готівка',
+      toWallet: 'Картка'
+    });
+
+    await ExpenseDB.renameWallet(0, 'Монобанк');
+    const settings = await ExpenseDB.getSettings();
+    const ops = await ExpenseDB.getAllExpenses();
+    const tr = ops.find((e) => e.id === 'tr_1');
+    assertEqual(tr.toWallet, 'Монобанк', 'toWallet синхронізовано');
+    assertEqual(settings.walletInitialBalances['Монобанк'], 50000, 'поч. баланс синхронізовано');
+    assertEqual(settings.quickTemplates[0].wallet, 'Монобанк', 'шаблон синхронізовано');
+    assertEqual(settings.recurringItems[0].wallet, 'Монобанк', 'регулярний платіж синхронізовано');
+
+    const backup = await ExpenseDB.exportBackup();
+    assertEqual(backup.settings.securityConfig.pinHash, '', 'PIN не потрапляє в експорт');
+
+    await ExpenseDB.importBackup(backup, 'replace');
+    const afterImport = await ExpenseDB.getSettings();
+    assertEqual(afterImport.securityConfig.pinHash, 'secret_hash', 'локальний PIN збережено при імпорті');
+
+    const budgetCfg = await ExpenseDB.saveBudgetConfig({
+      baseTotalCents: 900000,
+      baseCategories: { cat_food: 300000 },
+      monthlyOverrides: {}
+    });
+    const afterBudget = await ExpenseDB.getSettings();
+    assertEqual(afterBudget.monthlyBudgetCents, 900000, 'legacy monthlyBudgetCents синхронізовано');
+    assertEqual(budgetCfg.baseCategories.cat_food, 300000, 'ліміт категорії збережено');
   }]
 ];
 

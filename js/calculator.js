@@ -1,48 +1,77 @@
 import { centsToExpr } from './utils.js';
 
+const VALID_EXPR_RE = /^[+-]?(\d+\.?\d*|\.\d+)([+\-*](\d+\.?\d*|\.\d+))*$/;
+
 /**
- * Безпечно обчислює вираз із операторами + та − у цілих копійках (без eval).
- * Наприклад: "45+120+35" -> { totalCents: 20000, hasOperator: true, isValid: true }.
- * Якщо вираз закінчується оператором (напр. "45+120+"), ігнорує хвостовий оператор.
+ * Безпечно обчислює вираз із операторами +, − та × у цілих копійках (без eval)
+ * із пріоритетом множення (* перед + і −).
+ * Наприклад: "100+3*45.50" -> { totalCents: 23650, hasOperator: true, isValid: true }.
  */
 export function evaluateExpression(rawExpr) {
   const normalized = String(rawExpr || '')
     .replace(/\s+/g, '')
     .replace(/,/g, '.')
-    .replace(/−/g, '-');
+    .replace(/−/g, '-')
+    .replace(/×/g, '*');
 
   if (!normalized || normalized === '-') {
     return { expression: '0', totalCents: 0, isValid: true, hasOperator: false };
   }
 
   // Видаляємо хвостові оператори лише для попереднього підрахунку
-  const stripped = normalized.replace(/[+-]+$/, '');
+  const stripped = normalized.replace(/[+\-*]+$/, '');
   if (!stripped) {
     return { expression: normalized, totalCents: 0, isValid: true, hasOperator: false };
   }
 
-  // Розбиваємо на токени зі знаком: [+-]?\d*(\.\d*)?
-  const tokens = stripped.match(/[+-]?(\d+\.?\d*|\.\d+)/g);
-  if (!tokens || tokens.join('') !== stripped) {
+  if (!VALID_EXPR_RE.test(stripped)) {
     return {
       expression: normalized,
       totalCents: 0,
       isValid: false,
-      hasOperator: /[+-]/.test(stripped.slice(1))
+      hasOperator: /[+\-*]/.test(stripped.slice(1))
+    };
+  }
+
+  // Розбиваємо на адитивні терми зі знаком (+ або - на верхньому рівні)
+  const clauses = stripped.match(/[+-]?[^+-]+/g);
+  if (!clauses || clauses.join('') !== stripped) {
+    return {
+      expression: normalized,
+      totalCents: 0,
+      isValid: false,
+      hasOperator: /[+\-*]/.test(stripped.slice(1))
     };
   }
 
   let totalCents = 0;
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i];
-    const num = Number(token);
-    if (!Number.isFinite(num)) {
+  for (let i = 0; i < clauses.length; i++) {
+    let clause = clauses[i];
+    let sign = 1;
+    if (clause.startsWith('-')) {
+      sign = -1;
+      clause = clause.slice(1);
+    } else if (clause.startsWith('+')) {
+      clause = clause.slice(1);
+    }
+
+    const factors = clause.split('*');
+    let product = 1;
+    for (let j = 0; j < factors.length; j++) {
+      const val = Number(factors[j]);
+      if (!Number.isFinite(val)) {
+        return { expression: normalized, totalCents: 0, isValid: false, hasOperator: true };
+      }
+      product *= val;
+    }
+
+    if (!Number.isFinite(product)) {
       return { expression: normalized, totalCents: 0, isValid: false, hasOperator: true };
     }
-    totalCents += Math.round(num * 100);
+    totalCents += sign * Math.round(product * 100);
   }
 
-  const hasOperator = /[+-]/.test(stripped.slice(1)) || /[+-]$/.test(normalized);
+  const hasOperator = /[+\-*]/.test(stripped.slice(1)) || /[+\-*]$/.test(normalized);
   return {
     expression: normalized,
     totalCents,
@@ -51,7 +80,7 @@ export function evaluateExpression(rawExpr) {
   };
 }
 
-/** Застосовує натискання клавіші калькулятора до поточного рядка виразу */
+/** Застосовує натискання клавіші калькулятора (+, −, ×) до поточного рядка виразу */
 export function applyKeypadKey(currentExpr, key) {
   let expr = String(currentExpr || '0');
 
@@ -69,11 +98,10 @@ export function applyKeypadKey(currentExpr, key) {
     return result.totalCents <= 0 ? '0' : centsToExpr(result.totalCents);
   }
 
-  if (key === '+' || key === '-') {
-    if (expr === '0' && key === '+') return '0';
-    if (expr === '0' && key === '-') return '0';
+  if (key === '+' || key === '-' || key === '*') {
+    if (expr === '0') return '0';
     // Якщо останній символ уже оператор — замінюємо його
-    if (/[+-]$/.test(expr)) {
+    if (/[+\-*]$/.test(expr)) {
       return expr.slice(0, -1) + key;
     }
     // Прибираємо висячу крапку перед оператором
@@ -84,10 +112,10 @@ export function applyKeypadKey(currentExpr, key) {
   }
 
   if (key === '.') {
-    const parts = expr.split(/[+-]/);
+    const parts = expr.split(/[+\-*]/);
     const lastTerm = parts[parts.length - 1];
     if (lastTerm.includes('.')) return expr;
-    if (lastTerm === '' || /[+-]$/.test(expr)) {
+    if (lastTerm === '' || /[+\-*]$/.test(expr)) {
       return expr + '0.';
     }
     return expr + '.';
@@ -95,7 +123,7 @@ export function applyKeypadKey(currentExpr, key) {
 
   // Цифри 0–9
   if (/^\d$/.test(key)) {
-    const match = /([^+-]*)$/.exec(expr);
+    const match = /([^+\-*]*)$/.exec(expr);
     const lastTerm = match ? match[1] : expr;
 
     // Обмеження до 2 цифр після крапки
@@ -113,7 +141,7 @@ export function applyKeypadKey(currentExpr, key) {
       return key;
     }
 
-    if (lastTerm === '0' && /[+-]0$/.test(expr)) {
+    if (lastTerm === '0' && /[+\-*]0$/.test(expr)) {
       return expr.slice(0, -1) + key;
     }
 
@@ -121,6 +149,18 @@ export function applyKeypadKey(currentExpr, key) {
   }
 
   return expr;
+}
+
+/**
+ * Конвертує суму з іноземної валюти (у центах/копійках валюти) в копійки UAH.
+ * Курс fxRates[code] зберігається в копійках за 1 одиницю (напр. 4150 = 41.50 ₴).
+ */
+export function convertCurrencyToUahCents(amountCentsInCurrency, currencyCode, fxRates) {
+  const amount = Math.round(Number(amountCentsInCurrency) || 0);
+  if (!currencyCode || currencyCode === 'UAH') return amount;
+  const rateCents = Number(fxRates && fxRates[currencyCode]) || 0;
+  if (rateCents <= 0) return amount;
+  return Math.round((amount * rateCents) / 100);
 }
 
 /** Обчислює підсумок і залишок для режиму «Спліт чека» */

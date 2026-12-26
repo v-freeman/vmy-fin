@@ -1,5 +1,12 @@
-import { HISTORY_PAGE_SIZE } from './constants.js';
-import { getLocalMonthISO, getLocalTodayISO, shiftMonthISO, getDaysInMonth } from './utils.js';
+import { HISTORY_PAGE_SIZE, DEFAULT_FX_RATES, INCOME_SOURCES } from './constants.js';
+import {
+  getLocalMonthISO,
+  getLocalTodayISO,
+  shiftMonthISO,
+  getDaysInMonth,
+  formatMonthShort,
+  extractTags
+} from './utils.js';
 
 /** Глобальний стан додатку */
 export const state = {
@@ -12,33 +19,55 @@ export const state = {
     wallets: ['Картка', 'Готівка'],
     defaultWallet: 'Картка',
     monthlyBudgetCents: 0,
-    lastBackupAt: 0
+    lastBackupAt: 0,
+    budgetConfig: {
+      baseTotalCents: 0,
+      baseCategories: {},
+      monthlyOverrides: {}
+    },
+    walletInitialBalances: {},
+    quickTemplates: [],
+    recurringItems: [],
+    fxRates: { USD: DEFAULT_FX_RATES.USD, EUR: DEFAULT_FX_RATES.EUR },
+    hapticsEnabled: true,
+    privacyMask: false,
+    securityConfig: { pinHash: '', credentialId: '' }
   },
 
   // Форма вводу
+  txType: 'expense', // 'expense' | 'income' | 'transfer'
   editingId: null,
   editingCreatedAt: null,
   expression: '0',
+  inputCurrency: 'UAH', // 'UAH' | 'USD' | 'EUR'
   selectedCategoryId: null,
   selectedSubcategory: '',
   selectedWallet: 'Картка',
+  selectedIncomeSource: INCOME_SOURCES[0],
+  transferToWallet: 'Готівка',
 
   // Режим «Спліт чека»
   isSplit: false,
   splitTotalExpr: '0',
-  splitParts: [], // [{ uid, expr, categoryId, subcategory }]
-  splitTarget: 'total', // 'total' або індекс частини 0..2
+  splitParts: [],
+  splitTarget: 'total',
 
   // Історія
   historyMonth: getLocalMonthISO(),
   historyAllMonths: false,
   historyQuery: '',
   historyVisibleLimit: HISTORY_PAGE_SIZE,
-  historyFilter: null, // null | { type: 'category'|'subcategory'|'wallet', ... }
+  historyFilter: null,
+
+  // Бюджет
+  budgetMonth: getLocalMonthISO(),
+  budgetEditScope: 'base', // 'base' | 'month'
 
   // Звіт
   reportMonth: getLocalMonthISO(),
   openReportCategories: new Set(),
+  trendCategoryFilter: '',
+  tagReportScope: 'month', // 'month' | 'all'
   csvExportScope: 'month', // 'month' | 'all'
   backupReminderDismissed: false,
 
@@ -47,22 +76,44 @@ export const state = {
   openSettingsCatId: null,
   editingWalletIndex: null,
 
-  // PWA встановлення
+  // Безпека / PWA
+  isUnlocked: false,
   deferredInstallPrompt: null
 };
+
+/** Повертає true лише для записів витрат (ігнорує доходи та перекази) */
+export function isExpenseRecord(exp) {
+  return Boolean(exp && (!exp.type || exp.type === 'expense'));
+}
 
 /** Повертає об'єкт категорії за її id */
 export function getCategoryById(id, categories = state.categories) {
   return (Array.isArray(categories) ? categories : []).find((c) => c.id === id) || null;
 }
 
-/** Перевіряє, чи відповідає запис витрати активному фільтру історії */
+/** Перевіряє, чи відповідає запис активному фільтру історії */
 export function matchesHistoryFilter(exp, filter) {
   if (!filter) return true;
   if (!exp) return false;
 
+  if (filter.type === 'date') {
+    return exp.date === filter.date;
+  }
+
+  if (filter.type === 'txType') {
+    return (exp.type || 'expense') === filter.txType;
+  }
+
   if (filter.type === 'wallet') {
-    return (exp.wallet || '') === (filter.wallet || '');
+    const target = filter.wallet || '';
+    return (
+      (exp.wallet || '') === target ||
+      (exp.type === 'transfer' && (exp.toWallet || '') === target)
+    );
+  }
+
+  if (!isExpenseRecord(exp)) {
+    return false;
   }
 
   const items = Array.isArray(exp.items) ? exp.items : [];
@@ -87,9 +138,11 @@ export function matchesHistoryFilter(exp, filter) {
  */
 export function getMatchingExpenseCents(exp, filter) {
   if (!exp) return 0;
-  if (!filter || filter.type === 'wallet') {
+  if (!filter || filter.type === 'wallet' || filter.type === 'date' || filter.type === 'txType') {
     return Number(exp.amountCents) || 0;
   }
+
+  if (!isExpenseRecord(exp)) return 0;
 
   const items = Array.isArray(exp.items) ? exp.items : [];
   if (filter.type === 'category') {
@@ -114,7 +167,7 @@ export function getMatchingExpenseCents(exp, filter) {
   return Number(exp.amountCents) || 0;
 }
 
-/** Повертає відфільтровані витрати для вкладки «Історія» */
+/** Повертає відфільтровані операції для вкладки «Історія» */
 export function getFilteredHistoryExpenses(expenses = state.expenses, opts = state) {
   const list = Array.isArray(expenses) ? expenses : [];
   const query = String(opts.historyQuery || '').trim().toLowerCase();
@@ -134,6 +187,8 @@ export function getFilteredHistoryExpenses(expenses = state.expenses, opts = sta
     const haystack = [
       exp.comment || '',
       exp.wallet || '',
+      exp.toWallet || '',
+      exp.incomeSource || '',
       ...(exp.items || []).map((it) => `${it.categoryName || ''} ${it.subcategory || ''}`)
     ]
       .join(' ')
@@ -144,11 +199,10 @@ export function getFilteredHistoryExpenses(expenses = state.expenses, opts = sta
 }
 
 /**
- * Чесне порівняння поточного/вибраного місяця з попереднім.
- * Для незавершеного поточного місяця порівнюються дні 1..todayDay проти 1..min(todayDay, daysInPrevMonth).
+ * Чесне порівняння витрат поточного/вибраного місяця з попереднім (лише expense!).
  */
 export function computeMonthComparison(expenses, reportMonth, todayIso = getLocalTodayISO()) {
-  const list = Array.isArray(expenses) ? expenses : [];
+  const list = (Array.isArray(expenses) ? expenses : []).filter(isExpenseRecord);
   const currentMonthIso = todayIso.slice(0, 7);
   const todayDay = Math.max(1, Number(todayIso.slice(8, 10)) || 1);
 
@@ -206,9 +260,7 @@ export function computeMonthComparison(expenses, reportMonth, todayIso = getLoca
   };
 }
 
-/**
- * Обчислює метрики місячного бюджету (або null, якщо ліміт не задано).
- */
+/** Обчислює базові метрики загального місячного бюджету */
 export function computeBudgetMetrics(
   monthTotalCents,
   monthlyBudgetCents,
@@ -241,4 +293,322 @@ export function computeBudgetMetrics(
     daysLeft,
     safeDailyCents
   };
+}
+
+/**
+ * Повертає ефективний бюджет для місяця YYYY-MM з урахуванням базового шаблону
+ * та перевизначень конкретного місяця.
+ */
+export function getEffectiveMonthBudget(budgetConfig, monthIso) {
+  const cfg = budgetConfig && typeof budgetConfig === 'object' ? budgetConfig : {};
+  const baseTotalCents = Math.max(0, Math.round(Number(cfg.baseTotalCents) || 0));
+  const baseCategories = cfg.baseCategories && typeof cfg.baseCategories === 'object'
+    ? cfg.baseCategories
+    : {};
+  const override = cfg.monthlyOverrides && cfg.monthlyOverrides[monthIso]
+    ? cfg.monthlyOverrides[monthIso]
+    : null;
+  const hasOverride = Boolean(override);
+
+  const rawTotalCents = hasOverride && override.totalCents !== null && override.totalCents !== undefined && Number.isFinite(Number(override.totalCents))
+    ? Math.max(0, Math.round(Number(override.totalCents)))
+    : baseTotalCents;
+
+  const categoryLimits = {};
+  Object.keys(baseCategories).forEach((catId) => {
+    const val = Math.round(Number(baseCategories[catId]) || 0);
+    if (val > 0) categoryLimits[catId] = val;
+  });
+
+  if (hasOverride && override.categories && typeof override.categories === 'object') {
+    Object.keys(override.categories).forEach((catId) => {
+      const val = Math.round(Number(override.categories[catId]) || 0);
+      if (val > 0) {
+        categoryLimits[catId] = val;
+      } else {
+        delete categoryLimits[catId];
+      }
+    });
+  }
+
+  const allocatedCents = Object.values(categoryLimits).reduce((sum, v) => sum + v, 0);
+  const effectiveTotalCents = rawTotalCents > 0 ? rawTotalCents : allocatedCents;
+  const unallocatedCents = rawTotalCents > 0 ? rawTotalCents - allocatedCents : 0;
+
+  return {
+    hasOverride,
+    rawTotalCents,
+    effectiveTotalCents,
+    allocatedCents,
+    unallocatedCents,
+    categoryLimits
+  };
+}
+
+/**
+ * Повна зведена аналітика бюджету на місяць: загальний ліміт, темп витрат,
+ * розподіл по категоріях та статус регулярних платежів.
+ */
+export function computeFullBudgetOverview(
+  expenses,
+  categories,
+  budgetConfig,
+  recurringItems,
+  monthIso,
+  todayIso = getLocalTodayISO()
+) {
+  const monthExpenses = (Array.isArray(expenses) ? expenses : []).filter(
+    (e) => isExpenseRecord(e) && String(e.date || '').startsWith(monthIso)
+  );
+  const totalSpentCents = monthExpenses.reduce((sum, e) => sum + (e.amountCents || 0), 0);
+
+  const cats = Array.isArray(categories) ? categories : [];
+  const nameToId = new Map(cats.map((c) => [c.name, c.id]));
+  const spentByCatId = new Map();
+
+  monthExpenses.forEach((exp) => {
+    (exp.items || []).forEach((it) => {
+      const matchedId = cats.some((c) => c.id === it.categoryId)
+        ? it.categoryId
+        : (nameToId.get(it.categoryName) || it.categoryId || 'cat_other');
+      spentByCatId.set(matchedId, (spentByCatId.get(matchedId) || 0) + (it.amountCents || 0));
+    });
+  });
+
+  const effective = getEffectiveMonthBudget(budgetConfig, monthIso);
+  const totalBudgetCents = effective.effectiveTotalCents;
+  const remainingCents = totalBudgetCents - totalSpentCents;
+  const usedPct = totalBudgetCents > 0 ? (totalSpentCents / totalBudgetCents) * 100 : 0;
+  const isOver = totalBudgetCents > 0 && remainingCents < 0;
+
+  const isCurrentMonth = monthIso === todayIso.slice(0, 7);
+  const daysInMonth = getDaysInMonth(monthIso);
+  const todayDay = Math.max(1, Number(todayIso.slice(8, 10)) || 1);
+  const elapsedDays = isCurrentMonth ? Math.min(todayDay, daysInMonth) : daysInMonth;
+  const elapsedPct = (elapsedDays / daysInMonth) * 100;
+  const daysLeft = isCurrentMonth ? Math.max(1, daysInMonth - todayDay + 1) : 0;
+  const safeDailyCents = isCurrentMonth && totalBudgetCents > 0 && remainingCents > 0
+    ? Math.floor(remainingCents / daysLeft)
+    : 0;
+
+  let paceStatus = 'none';
+  if (totalBudgetCents > 0) {
+    if (isOver) paceStatus = 'over';
+    else if (usedPct <= elapsedPct + 5) paceStatus = 'on_track';
+    else paceStatus = 'fast';
+  }
+
+  const categoryRows = cats.map((cat) => {
+    const limitCents = effective.categoryLimits[cat.id] || 0;
+    const spentCents = spentByCatId.get(cat.id) || 0;
+    const catRemainingCents = limitCents - spentCents;
+    const catUsedPct = limitCents > 0 ? (spentCents / limitCents) * 100 : 0;
+    let status = 'none';
+    if (limitCents > 0) {
+      if (spentCents > limitCents) status = 'over';
+      else if (catUsedPct >= 85) status = 'warn';
+      else status = 'ok';
+    }
+    return {
+      categoryId: cat.id,
+      name: cat.name,
+      icon: cat.icon || '',
+      limitCents,
+      spentCents,
+      remainingCents: catRemainingCents,
+      usedPct: catUsedPct,
+      status
+    };
+  });
+
+  const activeRecs = (Array.isArray(recurringItems) ? recurringItems : []).filter((r) => r && r.active !== false);
+  const paidRecIds = new Set(
+    monthExpenses.filter((e) => e.recurringId).map((e) => e.recurringId)
+  );
+  let unpaidRecurringCents = 0;
+  const recurringRows = activeRecs
+    .slice()
+    .sort((a, b) => (a.dayOfMonth || 1) - (b.dayOfMonth || 1))
+    .map((item) => {
+      const isPaid = paidRecIds.has(item.id);
+      if (!isPaid) unpaidRecurringCents += item.amountCents || 0;
+      return Object.assign({}, item, { isPaid });
+    });
+
+  return {
+    monthIso,
+    hasOverride: effective.hasOverride,
+    rawTotalCents: effective.rawTotalCents,
+    effectiveTotalCents: totalBudgetCents,
+    allocatedCents: effective.allocatedCents,
+    unallocatedCents: effective.unallocatedCents,
+    totalSpentCents,
+    remainingCents,
+    usedPct,
+    isOver,
+    isCurrentMonth,
+    daysInMonth,
+    elapsedDays,
+    elapsedPct,
+    daysLeft,
+    safeDailyCents,
+    paceStatus,
+    categoryLimits: effective.categoryLimits,
+    categoryRows,
+    recurringRows,
+    unpaidRecurringCents
+  };
+}
+
+/** Обчислює актуальні залишки на кожному рахунку */
+export function computeWalletBalances(expenses, settings) {
+  const wallets = Array.isArray(settings && settings.wallets) ? settings.wallets : [];
+  const initMap = (settings && settings.walletInitialBalances) || {};
+  const balances = {};
+
+  wallets.forEach((w) => {
+    balances[w] = Math.round(Number(initMap[w]) || 0);
+  });
+
+  (Array.isArray(expenses) ? expenses : []).forEach((exp) => {
+    if (!exp) return;
+    const amount = Math.round(Number(exp.amountCents) || 0);
+    const w = exp.wallet || '';
+    const type = exp.type || 'expense';
+
+    if (w && !Object.prototype.hasOwnProperty.call(balances, w)) {
+      balances[w] = Math.round(Number(initMap[w]) || 0);
+    }
+
+    if (type === 'income') {
+      if (w) balances[w] += amount;
+    } else if (type === 'transfer') {
+      const toW = exp.toWallet || '';
+      if (toW && !Object.prototype.hasOwnProperty.call(balances, toW)) {
+        balances[toW] = Math.round(Number(initMap[toW]) || 0);
+      }
+      if (w) balances[w] -= amount;
+      if (toW) balances[toW] += amount;
+    } else {
+      if (w) balances[w] -= amount;
+    }
+  });
+
+  const totalBalanceCents = Object.values(balances).reduce((sum, v) => sum + v, 0);
+  return { balances, totalBalanceCents };
+}
+
+/** Обчислює грошовий потік за місяць (доходи, витрати, заощадження) */
+export function computeCashflowMetrics(expenses, monthIso) {
+  let incomeCents = 0;
+  let expenseCents = 0;
+  let transferCount = 0;
+
+  (Array.isArray(expenses) ? expenses : []).forEach((exp) => {
+    if (!exp || !String(exp.date || '').startsWith(monthIso)) return;
+    const amount = Math.round(Number(exp.amountCents) || 0);
+    if (exp.type === 'income') incomeCents += amount;
+    else if (exp.type === 'transfer') transferCount += 1;
+    else expenseCents += amount;
+  });
+
+  const netCents = incomeCents - expenseCents;
+  const savingsRatePct = incomeCents > 0 ? (netCents / incomeCents) * 100 : null;
+  return { incomeCents, expenseCents, netCents, savingsRatePct, transferCount };
+}
+
+/** Повертає серію щоденних витрат за місяць YYYY-MM */
+export function computeDailySpendingSeries(expenses, monthIso) {
+  const daysInMonth = getDaysInMonth(monthIso);
+  const buckets = new Array(daysInMonth).fill(0);
+  let totalCents = 0;
+
+  (Array.isArray(expenses) ? expenses : []).forEach((exp) => {
+    if (!isExpenseRecord(exp) || !String(exp.date || '').startsWith(monthIso)) return;
+    const day = Number(String(exp.date).slice(8, 10));
+    if (day >= 1 && day <= daysInMonth) {
+      const amount = Math.round(Number(exp.amountCents) || 0);
+      buckets[day - 1] += amount;
+      totalCents += amount;
+    }
+  });
+
+  let maxCents = 0;
+  let peakDay = null;
+  const days = buckets.map((cents, idx) => {
+    const day = idx + 1;
+    if (cents > maxCents) {
+      maxCents = cents;
+      peakDay = day;
+    }
+    return {
+      day,
+      dateIso: `${monthIso}-${String(day).padStart(2, '0')}`,
+      cents
+    };
+  });
+
+  return { days, maxCents, totalCents, peakDay };
+}
+
+/** Повертає 6-місячну динаміку витрат (опційно по одній категорії) */
+export function computeSixMonthTrend(expenses, endMonthIso, categoryNameFilter = '') {
+  const list = (Array.isArray(expenses) ? expenses : []).filter(isExpenseRecord);
+  const filterName = String(categoryNameFilter || '').trim();
+  const months = [];
+  let maxCents = 0;
+
+  for (let delta = -5; delta <= 0; delta++) {
+    const mIso = shiftMonthISO(endMonthIso, delta);
+    let cents = 0;
+    list.forEach((exp) => {
+      if (!String(exp.date || '').startsWith(mIso)) return;
+      if (!filterName) {
+        cents += Math.round(Number(exp.amountCents) || 0);
+      } else {
+        (exp.items || []).forEach((it) => {
+          if ((it.categoryName || 'Інше') === filterName) {
+            cents += Math.round(Number(it.amountCents) || 0);
+          }
+        });
+      }
+    });
+    if (cents > maxCents) maxCents = cents;
+    months.push({
+      monthIso: mIso,
+      labelShort: formatMonthShort(mIso),
+      cents
+    });
+  }
+
+  return { months, maxCents };
+}
+
+/** Аналітика витрат за #тегами (за вибраний місяць або за весь час) */
+export function computeTagAnalytics(expenses, monthIsoOrNull = null) {
+  const map = new Map();
+  (Array.isArray(expenses) ? expenses : []).forEach((exp) => {
+    if (!isExpenseRecord(exp) || !exp.comment) return;
+    if (monthIsoOrNull && !String(exp.date || '').startsWith(monthIsoOrNull)) return;
+    const tags = extractTags(exp.comment);
+    const seen = new Set();
+    tags.forEach((tag) => {
+      const key = tag.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      if (map.has(key)) {
+        const entry = map.get(key);
+        entry.totalCents += Math.round(Number(exp.amountCents) || 0);
+        entry.count += 1;
+      } else {
+        map.set(key, {
+          tag,
+          totalCents: Math.round(Number(exp.amountCents) || 0),
+          count: 1
+        });
+      }
+    });
+  });
+
+  return Array.from(map.values()).sort((a, b) => b.totalCents - a.totalCents);
 }

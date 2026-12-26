@@ -1,7 +1,7 @@
 {
   "name": "Витрати — щоденний облік",
   "short_name": "Витрати",
-  "description": "Мінімалістичний офлайн-додаток для щоденного моніторингу витрат.",
+  "description": "Мінімалістичний офлайн-додаток для щоденного моніторингу витрат, бюджетування та аналітики.",
   "lang": "uk",
   "dir": "ltr",
   "start_url": "./",
@@ -47,6 +47,32 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Нова витрата",
+      "short_name": "Ввід",
+      "url": "./?tab=input",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Бюджет місяця",
+      "short_name": "Бюджет",
+      "url": "./?tab=budget",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Аналітичний звіт",
+      "short_name": "Звіт",
+      "url": "./?tab=report",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Історія операцій",
+      "short_name": "Історія",
+      "url": "./?tab=history",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192" }]
     }
   ]
 }

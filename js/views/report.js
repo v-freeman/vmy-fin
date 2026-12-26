@@ -5,77 +5,319 @@ import {
   getLocalTodayISO,
   formatMonthLabel,
   formatDateShort,
-  formatMoney,
+  formatSensitiveMoney,
   buildCsvContent,
   downloadBlob
 } from '../utils.js';
 import {
   state,
+  isExpenseRecord,
   computeMonthComparison,
-  computeBudgetMetrics
+  computeFullBudgetOverview,
+  computeWalletBalances,
+  computeCashflowMetrics,
+  computeDailySpendingSeries,
+  computeSixMonthTrend,
+  computeTagAnalytics
 } from '../state.js';
 import { openModal, closeModal, showToast } from '../ui.js';
 
-function renderBudgetCard(monthTotalCents) {
-  const card = document.getElementById('reportBudgetCard');
+function renderCashflowCard(masked) {
+  const card = document.getElementById('reportCashflowCard');
   if (!card) return;
-
-  const metrics = computeBudgetMetrics(
-    monthTotalCents,
-    state.settings.monthlyBudgetCents,
-    state.reportMonth
-  );
-  if (!metrics) {
+  const cf = computeCashflowMetrics(state.expenses, state.reportMonth);
+  if (cf.incomeCents === 0 && cf.transferCount === 0) {
     card.hidden = true;
     card.innerHTML = '';
     return;
   }
 
   card.hidden = false;
-  card.classList.toggle('is-over', metrics.isOver);
-  const clampedPct = Math.max(0, Math.min(100, metrics.usedPct));
-  const mainText = metrics.isOver
-    ? `Перевищення: ${formatMoney(Math.abs(metrics.remainingCents))}`
-    : `Залишок: ${formatMoney(metrics.remainingCents)}`;
-  const metaParts = [`Ліміт: ${formatMoney(metrics.budgetCents)}`];
-  if (metrics.isCurrentMonth && !metrics.isOver) {
-    metaParts.push(`Доступно ~${formatMoney(metrics.safeDailyCents)}/день (ще ${metrics.daysLeft} дн.)`);
-  } else if (metrics.isCurrentMonth && metrics.isOver) {
-    metaParts.push(`До кінця місяця ще ${metrics.daysLeft} дн.`);
+  const rateText = cf.savingsRatePct !== null
+    ? `Норма заощаджень: ${cf.savingsRatePct.toFixed(0)}%`
+    : `Переказів за місяць: ${cf.transferCount}`;
+
+  card.innerHTML = `
+    <span class="metric-card__label">Грошовий потік</span>
+    <div class="cashflow-grid">
+      <div class="cashflow-cell">
+        <span class="cashflow-cell__label">Доходи</span>
+        <span class="cashflow-cell__val cashflow-cell__val--income">+${escapeHtml(formatSensitiveMoney(cf.incomeCents, masked))}</span>
+      </div>
+      <div class="cashflow-cell">
+        <span class="cashflow-cell__label">Витрати</span>
+        <span class="cashflow-cell__val">${escapeHtml(formatSensitiveMoney(cf.expenseCents, masked))}</span>
+      </div>
+      <div class="cashflow-cell">
+        <span class="cashflow-cell__label">Баланс</span>
+        <span class="cashflow-cell__val">${escapeHtml(formatSensitiveMoney(cf.netCents, masked))}</span>
+      </div>
+    </div>
+    <span class="metric-card__meta">${escapeHtml(rateText)}</span>
+  `;
+}
+
+function renderBudgetCard(overview, masked) {
+  const card = document.getElementById('reportBudgetCard');
+  if (!card) return;
+
+  if (!overview || overview.effectiveTotalCents <= 0) {
+    card.hidden = true;
+    card.innerHTML = '';
+    return;
+  }
+
+  card.hidden = false;
+  card.classList.toggle('is-over', overview.isOver);
+  const clampedPct = Math.max(0, Math.min(100, overview.usedPct));
+  const fillClass = overview.isOver
+    ? 'progress-fill--over'
+    : (overview.usedPct >= 85 ? 'progress-fill--warn' : 'progress-fill--ok');
+  const mainText = overview.isOver
+    ? `Перевищення: ${formatSensitiveMoney(Math.abs(overview.remainingCents), masked)}`
+    : `Залишок: ${formatSensitiveMoney(overview.remainingCents, masked)}`;
+  const metaParts = [`Ліміт: ${formatSensitiveMoney(overview.effectiveTotalCents, masked)}`];
+  if (overview.isCurrentMonth && !overview.isOver) {
+    metaParts.push(`Доступно ~${formatSensitiveMoney(overview.safeDailyCents, masked)}/день (ще ${overview.daysLeft} дн.)`);
   }
 
   card.innerHTML = `
     <div class="budget-card__head">
       <span class="metric-card__label">Бюджет місяця</span>
-      <span class="budget-card__pct">${metrics.usedPct.toFixed(0)}%</span>
+      <span class="budget-card__pct">${overview.usedPct.toFixed(0)}%</span>
     </div>
     <strong class="metric-card__value metric-card__value--sm">${escapeHtml(mainText)}</strong>
     <div class="progress-track">
-      <div class="progress-fill ${metrics.isOver ? 'progress-fill--over' : ''}" style="width:${clampedPct.toFixed(1)}%"></div>
+      <div class="progress-fill ${fillClass}" style="width:${clampedPct.toFixed(1)}%"></div>
     </div>
     <span class="metric-card__meta">${escapeHtml(metaParts.join(' · '))}</span>
   `;
 }
 
-function renderWalletsReport(monthExpenses, monthTotalCents) {
-  const section = document.getElementById('reportWalletsSection');
-  const listEl = document.getElementById('reportWalletsList');
+function renderDailyChart(overview) {
+  const section = document.getElementById('reportDailyChartSection');
+  const wrap = document.getElementById('reportDailyChart');
+  if (!section || !wrap) return;
+
+  const series = computeDailySpendingSeries(state.expenses, state.reportMonth);
+  if (series.totalCents <= 0) {
+    section.hidden = true;
+    wrap.innerHTML = '';
+    return;
+  }
+
+  section.hidden = false;
+  const W = 360;
+  const H = 128;
+  const padL = 6;
+  const padR = 6;
+  const padT = 14;
+  const padB = 22;
+  const chartW = W - padL - padR;
+  const chartH = H - padT - padB;
+  const n = series.days.length;
+  const step = chartW / n;
+  const barW = Math.max(4, step - 2.4);
+
+  const dailyBudgetNorm = overview.effectiveTotalCents > 0
+    ? overview.effectiveTotalCents / n
+    : 0;
+  const scaleMax = Math.max(series.maxCents, dailyBudgetNorm, 100);
+
+  const barsSvg = series.days
+    .map((d, idx) => {
+      const x = padL + idx * step + (step - barW) / 2;
+      const barH = d.cents > 0 ? Math.max(3, (d.cents / scaleMax) * chartH) : 1.5;
+      const y = padT + chartH - barH;
+      const cls = d.cents === 0
+        ? 'chart-bar chart-bar--muted'
+        : (dailyBudgetNorm > 0 && d.cents <= dailyBudgetNorm ? 'chart-bar chart-bar--mint' : 'chart-bar');
+      const showLabel = d.day === 1 || d.day % 5 === 0 || d.day === n;
+      return `
+        <g data-action="drilldown-history" data-filter-type="date" data-date="${escapeHtml(d.dateIso)}" data-source-month="${escapeHtml(state.reportMonth)}">
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="2" class="${cls}"></rect>
+          ${showLabel ? `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle" class="chart-label">${d.day}</text>` : ''}
+        </g>
+      `;
+    })
+    .join('');
+
+  let normLineSvg = '';
+  if (dailyBudgetNorm > 0) {
+    const ny = padT + chartH - (dailyBudgetNorm / scaleMax) * chartH;
+    normLineSvg = `<line x1="${padL}" y1="${ny.toFixed(1)}" x2="${W - padR}" y2="${ny.toFixed(1)}" stroke="currentColor" stroke-opacity="0.45" stroke-dasharray="4 3" stroke-width="1"/>`;
+  }
+
+  wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="svg-chart" role="img" aria-label="Стовпчиковий графік витрат по днях">${normLineSvg}${barsSvg}</svg>`;
+}
+
+function renderTrendChart(masked) {
+  const section = document.getElementById('reportTrendSection');
+  const wrap = document.getElementById('reportTrendChart');
+  const select = document.getElementById('trendCategorySelect');
+  if (!section || !wrap) return;
+
+  const hasExpenses = state.expenses.some(isExpenseRecord);
+  if (!hasExpenses) {
+    section.hidden = true;
+    wrap.innerHTML = '';
+    return;
+  }
+
+  section.hidden = false;
+  if (select) {
+    const options = [{ name: '', label: 'Усі категорії' }].concat(
+      state.categories.map((c) => ({ name: c.name, label: c.name }))
+    );
+    select.innerHTML = options
+      .map((opt) => `<option value="${escapeHtml(opt.name)}" ${state.trendCategoryFilter === opt.name ? 'selected' : ''}>${escapeHtml(opt.label)}</option>`)
+      .join('');
+  }
+
+  const trend = computeSixMonthTrend(state.expenses, state.reportMonth, state.trendCategoryFilter);
+  const W = 360;
+  const H = 138;
+  const padL = 12;
+  const padR = 12;
+  const padT = 22;
+  const padB = 24;
+  const chartW = W - padL - padR;
+  const chartH = H - padT - padB;
+  const n = trend.months.length;
+  const step = chartW / n;
+  const barW = Math.min(38, step - 12);
+  const maxVal = Math.max(trend.maxCents, 100);
+
+  const barsSvg = trend.months
+    .map((m, idx) => {
+      const x = padL + idx * step + (step - barW) / 2;
+      const h = m.cents > 0 ? Math.max(4, (m.cents / maxVal) * chartH) : 2;
+      const y = padT + chartH - h;
+      const isActive = m.monthIso === state.reportMonth;
+      const valLabel = masked
+        ? '•••'
+        : (m.cents >= 100000 ? `${Math.round(m.cents / 100000)}к` : (m.cents > 0 ? String(Math.round(m.cents / 100)) : ''));
+      return `
+        <g>
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4" class="chart-bar ${isActive ? 'chart-bar--mint' : (m.cents === 0 ? 'chart-bar--muted' : '')}"></rect>
+          ${valLabel ? `<text x="${(x + barW / 2).toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle" class="chart-val-label">${escapeHtml(valLabel)}</text>` : ''}
+          <text x="${(x + barW / 2).toFixed(1)}" y="${H - 7}" text-anchor="middle" class="chart-label">${escapeHtml(m.labelShort)}</text>
+        </g>
+      `;
+    })
+    .join('');
+
+  wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="svg-chart" role="img" aria-label="Динаміка витрат за 6 місяців">${barsSvg}</svg>`;
+}
+
+function renderTagAnalytics(masked) {
+  const section = document.getElementById('reportTagsSection');
+  const listEl = document.getElementById('reportTagsList');
   if (!section || !listEl) return;
 
-  if (monthExpenses.length === 0) {
+  document.querySelectorAll('#tagScopeSegmented .seg-btn').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.scope === state.tagReportScope);
+  });
+
+  const scopeMonth = state.tagReportScope === 'month' ? state.reportMonth : null;
+  const rows = computeTagAnalytics(state.expenses, scopeMonth).slice(0, 8);
+  if (rows.length === 0) {
     section.hidden = true;
     listEl.innerHTML = '';
     return;
   }
 
-  const walletMap = new Map();
+  section.hidden = false;
+  const maxCents = Math.max(...rows.map((r) => r.totalCents), 1);
+  listEl.innerHTML = rows
+    .map((r) => {
+      const pct = (r.totalCents / maxCents) * 100;
+      return `
+        <div class="cat-report-card">
+          <button
+            type="button"
+            class="cat-report-btn"
+            style="min-height:54px;"
+            data-action="filter-by-tag"
+            data-tag="${escapeHtml(r.tag)}"
+            data-open-history="true"
+          >
+            <span class="cat-report-head">
+              <span class="cat-report-name">${escapeHtml(r.tag)} <span class="field-hint">(${r.count})</span></span>
+              <span class="cat-report-stats">${escapeHtml(formatSensitiveMoney(r.totalCents, masked))}</span>
+            </span>
+            <span class="progress-track progress-track--thin">
+              <span class="progress-fill progress-fill--ok" style="display:block;width:${pct.toFixed(1)}%"></span>
+            </span>
+          </button>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function renderTopExpenses(monthExpenses, masked) {
+  const section = document.getElementById('reportTopExpensesSection');
+  const listEl = document.getElementById('reportTopExpensesList');
+  if (!section || !listEl) return;
+
+  const top = monthExpenses
+    .slice()
+    .sort((a, b) => (b.amountCents || 0) - (a.amountCents || 0))
+    .slice(0, 5);
+
+  if (top.length === 0) {
+    section.hidden = true;
+    listEl.innerHTML = '';
+    return;
+  }
+
+  section.hidden = false;
+  listEl.innerHTML = top
+    .map((exp, idx) => {
+      const first = (exp.items && exp.items[0]) || { categoryName: 'Інше' };
+      const title = exp.isSplit ? 'Спліт чека' : first.categoryName;
+      const metaParts = [exp.date];
+      if (exp.comment) metaParts.push(exp.comment);
+      return `
+        <button type="button" class="top-exp-row" data-action="edit-expense" data-id="${escapeHtml(exp.id)}">
+          <span class="top-exp-row__rank">${idx + 1}.</span>
+          <span class="top-exp-row__info">
+            <span class="top-exp-row__title">${escapeHtml(title)}</span>
+            <span class="top-exp-row__meta">${escapeHtml(metaParts.join(' · '))}</span>
+          </span>
+          <span class="top-exp-row__amt">${escapeHtml(formatSensitiveMoney(exp.amountCents, masked))}</span>
+        </button>
+      `;
+    })
+    .join('');
+}
+
+function renderWalletsReport(monthExpenses, monthTotalCents, masked) {
+  const section = document.getElementById('reportWalletsSection');
+  const listEl = document.getElementById('reportWalletsList');
+  const totalHint = document.getElementById('reportTotalBalanceHint');
+  if (!section || !listEl) return;
+
+  const { balances, totalBalanceCents } = computeWalletBalances(state.expenses, state.settings);
+  const spendMap = new Map();
   monthExpenses.forEach((exp) => {
     const key = exp.wallet || '';
-    walletMap.set(key, (walletMap.get(key) || 0) + (exp.amountCents || 0));
+    spendMap.set(key, (spendMap.get(key) || 0) + (exp.amountCents || 0));
   });
 
-  const sorted = Array.from(walletMap.entries()).sort((a, b) => b[1] - a[1]);
-  const showSection = state.settings.walletsEnabled || sorted.some(([k]) => Boolean(k));
+  const walletsSet = new Set(state.settings.wallets || []);
+  spendMap.forEach((_v, k) => {
+    if (k) walletsSet.add(k);
+  });
+
+  if (walletsSet.size === 0 && monthExpenses.length === 0) {
+    section.hidden = true;
+    listEl.innerHTML = '';
+    return;
+  }
+
+  const showSection = state.settings.walletsEnabled || monthExpenses.some((e) => Boolean(e.wallet));
   if (!showSection) {
     section.hidden = true;
     listEl.innerHTML = '';
@@ -83,10 +325,22 @@ function renderWalletsReport(monthExpenses, monthTotalCents) {
   }
 
   section.hidden = false;
-  listEl.innerHTML = sorted
-    .map(([walletName, totalCents]) => {
-      const label = walletName || 'Без рахунку';
-      const pct = monthTotalCents > 0 ? (totalCents / monthTotalCents) * 100 : 0;
+  if (totalHint) {
+    totalHint.textContent = `Загальний баланс: ${formatSensitiveMoney(totalBalanceCents, masked)}`;
+  }
+
+  const rows = Array.from(walletsSet)
+    .map((w) => ({
+      name: w,
+      spentCents: spendMap.get(w) || 0,
+      balanceCents: balances[w] || 0
+    }))
+    .sort((a, b) => b.spentCents - a.spentCents);
+
+  listEl.innerHTML = rows
+    .map((w) => {
+      const label = w.name || 'Без рахунку';
+      const pct = monthTotalCents > 0 ? (w.spentCents / monthTotalCents) * 100 : 0;
       return `
         <div class="cat-report-card">
           <button
@@ -94,14 +348,16 @@ function renderWalletsReport(monthExpenses, monthTotalCents) {
             class="cat-report-btn"
             data-action="drilldown-history"
             data-filter-type="wallet"
-            data-wallet="${escapeHtml(walletName)}"
+            data-wallet="${escapeHtml(w.name)}"
+            data-source-month="${escapeHtml(state.reportMonth)}"
           >
             <span class="cat-report-head">
               <span class="cat-report-name">${escapeHtml(label)}</span>
               <span class="cat-report-stats">
-                ${escapeHtml(formatMoney(totalCents))}<span class="cat-report-pct">${pct.toFixed(1)}%</span>
+                ${escapeHtml(formatSensitiveMoney(w.spentCents, masked))}<span class="cat-report-pct">${pct.toFixed(1)}%</span>
               </span>
             </span>
+            <span class="field-hint">Баланс: ${escapeHtml(formatSensitiveMoney(w.balanceCents, masked))}</span>
             <span class="progress-track">
               <span class="progress-fill" style="display:block;width:${Math.max(0, Math.min(100, pct)).toFixed(1)}%"></span>
             </span>
@@ -159,21 +415,37 @@ function renderCsvScopeControls() {
         ? `Експорт у CSV (${formatMonthLabel(state.reportMonth)})`
         : 'Експорт у CSV (усі записи)';
   }
+
+  const shareBtn = document.getElementById('shareJsonBtn');
+  if (shareBtn) {
+    const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+    shareBtn.hidden = !canShare;
+  }
 }
 
 export function renderReportTab() {
   document.getElementById('reportMonthInput').value = state.reportMonth;
   document.getElementById('reportMonthLabel').textContent = formatMonthLabel(state.reportMonth);
 
-  const monthExpenses = state.expenses.filter((e) => String(e.date || '').startsWith(state.reportMonth));
+  const masked = Boolean(state.settings.privacyMask);
+  const monthExpenses = state.expenses.filter(
+    (e) => isExpenseRecord(e) && String(e.date || '').startsWith(state.reportMonth)
+  );
   const comp = computeMonthComparison(state.expenses, state.reportMonth);
+  const budgetOverview = computeFullBudgetOverview(
+    state.expenses,
+    state.categories,
+    state.settings.budgetConfig,
+    state.settings.recurringItems,
+    state.reportMonth
+  );
 
-  document.getElementById('reportTotalValue').textContent = formatMoney(comp.monthTotalCents);
+  document.getElementById('reportTotalValue').textContent = formatSensitiveMoney(comp.monthTotalCents, masked);
   document.getElementById('reportCountMeta').textContent =
     comp.receiptCount > 0
-      ? `Чеків: ${comp.receiptCount} · ~${formatMoney(comp.dailyAvgCents)}/день`
+      ? `Чеків: ${comp.receiptCount} · ~${formatSensitiveMoney(comp.dailyAvgCents, masked)}/день`
       : 'Чеків: 0';
-  document.getElementById('reportAvgValue').textContent = formatMoney(comp.avgReceiptCents);
+  document.getElementById('reportAvgValue').textContent = formatSensitiveMoney(comp.avgReceiptCents, masked);
 
   const diffValEl = document.getElementById('reportDiffValue');
   const diffMetaEl = document.getElementById('reportDiffMeta');
@@ -191,15 +463,20 @@ export function renderReportTab() {
       diffMetaEl.textContent = `без змін${scopeText}`;
     } else if (pct > 0) {
       diffValEl.textContent = `+${absPct}%`;
-      diffMetaEl.textContent = `більше (${formatMoney(comp.compareBaseCents)})${scopeText}`;
+      diffMetaEl.textContent = `більше (${formatSensitiveMoney(comp.compareBaseCents, masked)})${scopeText}`;
     } else {
       diffValEl.textContent = `−${absPct}%`;
-      diffMetaEl.textContent = `менше (${formatMoney(comp.compareBaseCents)})${scopeText}`;
+      diffMetaEl.textContent = `менше (${formatSensitiveMoney(comp.compareBaseCents, masked)})${scopeText}`;
     }
   }
 
-  renderBudgetCard(comp.monthTotalCents);
-  renderWalletsReport(monthExpenses, comp.monthTotalCents);
+  renderCashflowCard(masked);
+  renderBudgetCard(budgetOverview, masked);
+  renderDailyChart(budgetOverview);
+  renderWalletsReport(monthExpenses, comp.monthTotalCents, masked);
+  renderTrendChart(masked);
+  renderTagAnalytics(masked);
+  renderTopExpenses(monthExpenses, masked);
   renderBackupStatusBar();
   renderCsvScopeControls();
 
@@ -209,7 +486,7 @@ export function renderReportTab() {
     (exp.items || []).forEach((item) => {
       const key = item.categoryName || 'Інше';
       if (!catMap.has(key)) {
-        catMap.set(key, { name: key, totalCents: 0, subcategories: new Map() });
+        catMap.set(key, { id: item.categoryId, name: key, totalCents: 0, subcategories: new Map() });
       }
       const entry = catMap.get(key);
       entry.totalCents += item.amountCents;
@@ -223,7 +500,7 @@ export function renderReportTab() {
   const sortedCats = Array.from(catMap.values()).sort((a, b) => b.totalCents - a.totalCents);
 
   if (sortedCats.length === 0) {
-    catListEl.innerHTML = '<div class="empty-state">За вибраний місяць ще немає даних для звіту.</div>';
+    catListEl.innerHTML = '<div class="empty-state">За вибраний місяць ще немає витрат для звіту.</div>';
     return;
   }
 
@@ -232,6 +509,12 @@ export function renderReportTab() {
       const pct = comp.monthTotalCents > 0 ? (cat.totalCents / comp.monthTotalCents) * 100 : 0;
       const pctText = pct.toFixed(1);
       const isOpen = state.openReportCategories.has(cat.name);
+      const bRow = budgetOverview.categoryRows.find(
+        (r) => r.name === cat.name || r.categoryId === cat.id
+      );
+      const limitHint = bRow && bRow.limitCents > 0
+        ? ` / ${formatSensitiveMoney(bRow.limitCents, masked)}`
+        : '';
 
       const subRows = Array.from(cat.subcategories.entries())
         .sort((a, b) => b[1] - a[1])
@@ -246,10 +529,11 @@ export function renderReportTab() {
               data-filter-type="subcategory"
               data-category="${escapeHtml(cat.name)}"
               data-subcategory="${escapeHtml(subKey)}"
+              data-source-month="${escapeHtml(state.reportMonth)}"
             >
               <span class="subcat-row__head">
                 <span>${escapeHtml(subLabel)}</span>
-                <span class="subcat-row__val">${escapeHtml(formatMoney(subCents))} · ${subPct.toFixed(1)}%</span>
+                <span class="subcat-row__val">${escapeHtml(formatSensitiveMoney(subCents, masked))} · ${subPct.toFixed(1)}%</span>
               </span>
               <span class="progress-track progress-track--thin">
                 <span class="progress-fill" style="display:block;width:${Math.max(0, Math.min(100, subPct)).toFixed(1)}%"></span>
@@ -271,7 +555,7 @@ export function renderReportTab() {
             <span class="cat-report-head">
               <span class="cat-report-name">${escapeHtml(cat.name)}</span>
               <span class="cat-report-stats">
-                ${escapeHtml(formatMoney(cat.totalCents))}<span class="cat-report-pct">${pctText}%</span>
+                ${escapeHtml(formatSensitiveMoney(cat.totalCents, masked))}${escapeHtml(limitHint)}<span class="cat-report-pct">${pctText}%</span>
               </span>
             </span>
             <span class="progress-track">
@@ -287,6 +571,7 @@ export function renderReportTab() {
                 data-action="drilldown-history"
                 data-filter-type="category"
                 data-category="${escapeHtml(cat.name)}"
+                data-source-month="${escapeHtml(state.reportMonth)}"
               >
                 Переглянути чеки категорії →
               </button>
@@ -298,7 +583,7 @@ export function renderReportTab() {
     .join('');
 }
 
-/* ==================== ЕКСПОРТ CSV / JSON ТА ІМПОРТ ==================== */
+/* ==================== ЕКСПОРТ CSV / JSON / SHARE ТА ІМПОРТ ==================== */
 
 export function handleExportCsv() {
   const isMonthScope = state.csvExportScope === 'month';
@@ -335,6 +620,34 @@ export async function handleExportJson() {
   }
 }
 
+export async function handleShareBackup() {
+  try {
+    const backup = await ExpenseDB.exportBackup();
+    const jsonText = JSON.stringify(backup, null, 2);
+    const filename = `vmy-fin-backup-${getLocalTodayISO()}.json`;
+    const file = new File([jsonText], filename, { type: 'application/json' });
+
+    if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
+      await navigator.share({
+        title: 'Резервна копія «Витрати»',
+        files: [file]
+      });
+      const now = Date.now();
+      state.settings.lastBackupAt = now;
+      state.backupReminderDismissed = false;
+      await ExpenseDB.saveSetting('lastBackupAt', now);
+      renderBackupStatusBar();
+      showToast('Бекап надіслано');
+      return;
+    }
+
+    await handleExportJson();
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    await handleExportJson();
+  }
+}
+
 export function handleImportFileSelected(file) {
   if (!file) return;
   const reader = new FileReader();
@@ -349,7 +662,7 @@ export function handleImportFileSelected(file) {
       const expCount = parsed.expenses.length;
       const catCount = Array.isArray(parsed.categories) ? parsed.categories.length : 0;
       document.getElementById('importModalDesc').textContent =
-        `Знайдено записів витрат: ${expCount}` +
+        `Знайдено записів: ${expCount}` +
         (catCount > 0 ? `, категорій: ${catCount}` : '') +
         '. Оберіть спосіб імпорту:';
       openModal('importModal');

@@ -1,23 +1,21 @@
 import { escapeHtml, centsToExpr } from '../utils.js';
 import { state } from '../state.js';
 import { applyTheme } from '../ui.js';
+import { isBiometricSupported } from '../security.js';
 import {
   ILLUSTRATION_OPTIONS,
   resolveCategoryIllustrationKey,
   getIllustrationSvgByKey
 } from '../illustrations.js';
 
-export function renderSettingsModal() {
+export async function renderSettingsModal() {
   applyTheme(state.settings.theme);
 
-  // Місячний бюджет
-  const budgetInput = document.getElementById('monthlyBudgetInput');
-  if (budgetInput) {
-    budgetInput.value =
-      state.settings.monthlyBudgetCents > 0
-        ? centsToExpr(state.settings.monthlyBudgetCents)
-        : '';
-  }
+  // Курси валют
+  const usdInput = document.getElementById('fxUsdInput');
+  const eurInput = document.getElementById('fxEurInput');
+  if (usdInput) usdInput.value = centsToExpr((state.settings.fxRates && state.settings.fxRates.USD) || 4150);
+  if (eurInput) eurInput.value = centsToExpr((state.settings.fxRates && state.settings.fxRates.EUR) || 4500);
 
   const toggleBtn = document.getElementById('toggleWalletsBtn');
   const walletsArea = document.getElementById('settingsWalletsArea');
@@ -25,12 +23,16 @@ export function renderSettingsModal() {
   toggleBtn.textContent = state.settings.walletsEnabled ? 'Увімкнено' : 'Вимкнено';
   walletsArea.hidden = !state.settings.walletsEnabled;
 
-  // Список гаманців
+  // Список гаманців + початкові баланси
   const walletListEl = document.getElementById('settingsWalletsList');
+  const initBalances = state.settings.walletInitialBalances || {};
   walletListEl.innerHTML = state.settings.wallets
     .map((wallet, idx) => {
       const isDefault = wallet === state.settings.defaultWallet;
       const isEditing = state.editingWalletIndex === idx;
+      const initCents = Math.round(Number(initBalances[wallet]) || 0);
+      const initVal = initCents === 0 ? '' : (initCents / 100).toString();
+
       if (isEditing) {
         return `
           <div class="manage-item">
@@ -66,6 +68,19 @@ export function renderSettingsModal() {
             <button type="button" class="btn btn--outline btn--compact" data-action="start-wallet-rename" data-index="${idx}">Змінити</button>
             <button type="button" class="icon-btn" data-action="delete-wallet" data-index="${idx}" aria-label="Видалити рахунок ${escapeHtml(wallet)}">✕</button>
           </div>
+          <form class="wallet-init-row" data-form-action="save-wallet-balance" data-name="${escapeHtml(wallet)}">
+            <span class="field-hint">Поч. баланс (₴):</span>
+            <input
+              type="number"
+              class="wallet-init-input"
+              step="0.01"
+              inputmode="decimal"
+              value="${escapeHtml(initVal)}"
+              placeholder="0"
+              aria-label="Початковий баланс ${escapeHtml(wallet)}"
+            >
+            <button type="submit" class="btn btn--outline btn--compact" style="min-height:36px;padding:0 10px;">OK</button>
+          </form>
         </div>
       `;
     })
@@ -197,4 +212,27 @@ export function renderSettingsModal() {
       `;
     })
     .join('');
+
+  // Безпека та вібровідгук
+  const hapticsBtn = document.getElementById('toggleHapticsBtn');
+  if (hapticsBtn) {
+    const on = state.settings.hapticsEnabled !== false;
+    hapticsBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    hapticsBtn.textContent = on ? 'Увімкнено' : 'Вимкнено';
+  }
+
+  const sec = state.settings.securityConfig || { pinHash: '', credentialId: '' };
+  const hasPin = Boolean(sec.pinHash);
+  const disablePinBtn = document.getElementById('disablePinBtn');
+  const bioToggleBtn = document.getElementById('toggleBiometricBtn');
+  if (disablePinBtn) disablePinBtn.hidden = !hasPin;
+  if (bioToggleBtn) {
+    const supported = hasPin && (await isBiometricSupported());
+    bioToggleBtn.hidden = !supported;
+    if (supported) {
+      bioToggleBtn.textContent = sec.credentialId
+        ? 'Вимкнути біометрію'
+        : 'Увімкнути біометрію (FaceID / відбиток)';
+    }
+  }
 }

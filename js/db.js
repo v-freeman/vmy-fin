@@ -1,8 +1,9 @@
 /**
  * Модуль локального сховища даних на базі IndexedDB (ES-модуль + window.ExpenseDB).
- * Усі грошові суми зберігаються також у цілих копійках (amountCents),
- * щоб уникнути похибок чисел з рухомою комою.
+ * DB_VERSION залишається 1 для повної зворотної сумісності з відкритими вкладками та v1-бекапами.
  */
+import { DEFAULT_FX_RATES } from './constants.js';
+
 const DEFAULT_DB_NAME = 'vmy_fin_db';
 const DB_VERSION = 1;
 
@@ -63,6 +64,14 @@ const DEFAULT_CATEGORIES = [
   }
 ];
 
+function createEmptyBudgetConfig(baseTotalCents = 0) {
+  return {
+    baseTotalCents: Math.max(0, Math.round(Number(baseTotalCents) || 0)),
+    baseCategories: {},
+    monthlyOverrides: {}
+  };
+}
+
 /** Базові налаштування додатку */
 const DEFAULT_SETTINGS = {
   theme: 'light',
@@ -70,11 +79,26 @@ const DEFAULT_SETTINGS = {
   wallets: ['Картка', 'Готівка'],
   defaultWallet: 'Картка',
   monthlyBudgetCents: 0,
-  lastBackupAt: 0
+  lastBackupAt: 0,
+  budgetConfig: createEmptyBudgetConfig(0),
+  walletInitialBalances: {},
+  quickTemplates: [],
+  recurringItems: [],
+  fxRates: { USD: DEFAULT_FX_RATES.USD, EUR: DEFAULT_FX_RATES.EUR },
+  hapticsEnabled: true,
+  privacyMask: false,
+  securityConfig: { pinHash: '', credentialId: '' }
 };
 
 let dbInstance = null;
 let currentDbName = null;
+
+function cloneSettingValue(val) {
+  if (val && typeof val === 'object') {
+    return JSON.parse(JSON.stringify(val));
+  }
+  return val;
+}
 
 /** Перетворює IDBRequest на Promise */
 function requestToPromise(request) {
@@ -106,19 +130,127 @@ function ensureDb() {
   return Promise.resolve(dbInstance);
 }
 
-/** Очищує та нормалізує один запис витрати */
+function sanitizeCurrencyMeta(rawMeta) {
+  if (!rawMeta || typeof rawMeta !== 'object') return null;
+  const code = String(rawMeta.code || '').toUpperCase();
+  if (code !== 'USD' && code !== 'EUR') return null;
+  const originalCents = Math.round(Number(rawMeta.originalCents));
+  const rateCents = Math.round(Number(rawMeta.rateCents));
+  if (!Number.isFinite(originalCents) || originalCents <= 0) return null;
+  if (!Number.isFinite(rateCents) || rateCents <= 0) return null;
+  return { code, originalCents, rateCents };
+}
+
+function resolveRawCents(raw) {
+  if (Number.isInteger(raw.amountCents)) return raw.amountCents;
+  const fromAmount = Math.round(Number(raw.amount) * 100);
+  if (Number.isFinite(fromAmount) && fromAmount > 0) return fromAmount;
+  const first = Array.isArray(raw.items) && raw.items[0] ? raw.items[0] : null;
+  if (first) {
+    if (Number.isInteger(first.amountCents)) return first.amountCents;
+    const fromItem = Math.round(Number(first.amount) * 100);
+    if (Number.isFinite(fromItem) && fromItem > 0) return fromItem;
+  }
+  return 0;
+}
+
+/** Очищує та нормалізує один запис (витрата, дохід або переказ) */
 function sanitizeExpense(raw) {
   if (!raw || typeof raw !== 'object') {
-    throw new Error('Некоректний запис витрати.');
+    throw new Error('Некоректний запис операції.');
   }
 
   const date = typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)
     ? raw.date
     : '';
   if (!date) {
-    throw new Error('Некоректна дата витрати (очікується РРРР-ММ-ДД).');
+    throw new Error('Некоректна дата операції (очікується РРРР-ММ-ДД).');
   }
 
+  const rawType = raw.type;
+  const type = rawType === 'income' || rawType === 'transfer' ? rawType : 'expense';
+  const now = Date.now();
+  const createdAt = Number.isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : now;
+  const updatedAt = Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : now;
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : generateId('exp');
+  const wallet = String(raw.wallet || '').trim();
+  const comment = String(raw.comment || '').trim();
+  const currencyMeta = sanitizeCurrencyMeta(raw.currencyMeta);
+
+  if (type === 'income') {
+    const cents = resolveRawCents(raw);
+    if (!Number.isFinite(cents) || cents <= 0) {
+      throw new Error('Сума доходу повинна бути більшою за 0.');
+    }
+    const incomeSource =
+      String(raw.incomeSource || (raw.items && raw.items[0] && raw.items[0].categoryName) || 'Інший дохід').trim() ||
+      'Інший дохід';
+    return {
+      id,
+      type: 'income',
+      date,
+      amountCents: cents,
+      amount: cents / 100,
+      isSplit: false,
+      items: [
+        {
+          categoryId: 'inc_source',
+          categoryName: incomeSource,
+          subcategory: '',
+          amountCents: cents,
+          amount: cents / 100
+        }
+      ],
+      wallet,
+      toWallet: '',
+      incomeSource,
+      comment,
+      currencyMeta,
+      recurringId: '',
+      createdAt,
+      updatedAt
+    };
+  }
+
+  if (type === 'transfer') {
+    const cents = resolveRawCents(raw);
+    if (!Number.isFinite(cents) || cents <= 0) {
+      throw new Error('Сума переказу повинна бути більшою за 0.');
+    }
+    const toWallet = String(
+      raw.toWallet || (raw.items && raw.items[0] && raw.items[0].subcategory) || ''
+    ).trim();
+    if (!wallet || !toWallet || wallet === toWallet) {
+      throw new Error('Оберіть різні рахунки для переказу.');
+    }
+    return {
+      id,
+      type: 'transfer',
+      date,
+      amountCents: cents,
+      amount: cents / 100,
+      isSplit: false,
+      items: [
+        {
+          categoryId: 'transfer',
+          categoryName: 'Переказ',
+          subcategory: toWallet,
+          amountCents: cents,
+          amount: cents / 100
+        }
+      ],
+      wallet,
+      toWallet,
+      incomeSource: '',
+      comment,
+      currencyMeta,
+      recurringId: '',
+      createdAt,
+      updatedAt
+    };
+  }
+
+  // Звичайна витрата або спліт чека
   const rawItems = Array.isArray(raw.items) ? raw.items : [];
   const items = rawItems
     .map((item) => {
@@ -147,19 +279,22 @@ function sanitizeExpense(raw) {
   }
 
   const totalCents = items.reduce((sum, item) => sum + item.amountCents, 0);
-  const now = Date.now();
-  const createdAt = Number.isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : now;
-  const updatedAt = Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : now;
+  const recurringId = typeof raw.recurringId === 'string' ? raw.recurringId.trim() : '';
 
   return {
-    id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : generateId('exp'),
+    id,
+    type: 'expense',
     date,
     amountCents: totalCents,
     amount: totalCents / 100,
     isSplit: items.length > 1 || Boolean(raw.isSplit && items.length > 1),
     items,
-    wallet: String(raw.wallet || '').trim(),
-    comment: String(raw.comment || '').trim(),
+    wallet,
+    toWallet: '',
+    incomeSource: '',
+    comment,
+    currencyMeta,
+    recurringId,
     createdAt,
     updatedAt
   };
@@ -194,6 +329,137 @@ function sanitizeCategory(raw, fallbackOrder) {
   };
 }
 
+function sanitizePositiveMap(rawMap) {
+  const out = {};
+  if (!rawMap || typeof rawMap !== 'object') return out;
+  Object.keys(rawMap).forEach((key) => {
+    const cleanKey = String(key || '').trim();
+    const val = Math.round(Number(rawMap[key]));
+    if (cleanKey && Number.isFinite(val) && val > 0) {
+      out[cleanKey] = val;
+    }
+  });
+  return out;
+}
+
+function sanitizeBudgetConfig(rawConfig, fallbackMonthlyBudgetCents) {
+  const hasRaw = rawConfig && typeof rawConfig === 'object';
+  const baseTotalCents = hasRaw && Number.isFinite(Number(rawConfig.baseTotalCents))
+    ? Math.max(0, Math.round(Number(rawConfig.baseTotalCents)))
+    : Math.max(0, Math.round(Number(fallbackMonthlyBudgetCents) || 0));
+
+  const baseCategories = hasRaw ? sanitizePositiveMap(rawConfig.baseCategories) : {};
+  const monthlyOverrides = {};
+
+  if (hasRaw && rawConfig.monthlyOverrides && typeof rawConfig.monthlyOverrides === 'object') {
+    Object.keys(rawConfig.monthlyOverrides).forEach((monthIso) => {
+      if (!/^\d{4}-\d{2}$/.test(monthIso)) return;
+      const ov = rawConfig.monthlyOverrides[monthIso];
+      if (!ov || typeof ov !== 'object') return;
+      const hasTotal = ov.totalCents !== null && ov.totalCents !== undefined && Number.isFinite(Number(ov.totalCents));
+      const totalCents = hasTotal ? Math.max(0, Math.round(Number(ov.totalCents))) : null;
+      const categories = {};
+      if (ov.categories && typeof ov.categories === 'object') {
+        Object.keys(ov.categories).forEach((catId) => {
+          const val = Math.round(Number(ov.categories[catId]));
+          if (catId && Number.isFinite(val) && val >= 0) {
+            categories[catId] = val;
+          }
+        });
+      }
+      if (totalCents !== null || Object.keys(categories).length > 0) {
+        monthlyOverrides[monthIso] = { totalCents, categories };
+      }
+    });
+  }
+
+  return {
+    baseTotalCents,
+    baseCategories,
+    monthlyOverrides
+  };
+}
+
+function sanitizeWalletInitialBalances(rawMap) {
+  const out = {};
+  if (!rawMap || typeof rawMap !== 'object') return out;
+  Object.keys(rawMap).forEach((w) => {
+    const key = String(w || '').trim();
+    const val = Math.round(Number(rawMap[w]));
+    if (key && Number.isFinite(val)) {
+      out[key] = val;
+    }
+  });
+  return out;
+}
+
+function sanitizeQuickTemplates(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  return rawList
+    .slice(0, 24)
+    .map((t) => {
+      if (!t || typeof t !== 'object') return null;
+      const title = String(t.title || '').trim();
+      const amountCents = Math.round(Number(t.amountCents));
+      if (!title || !Number.isFinite(amountCents) || amountCents <= 0) return null;
+      return {
+        id: typeof t.id === 'string' && t.id.trim() ? t.id.trim() : generateId('tpl'),
+        title: title.slice(0, 40),
+        amountCents,
+        categoryId: String(t.categoryId || 'cat_other').trim() || 'cat_other',
+        categoryName: String(t.categoryName || 'Інше').trim() || 'Інше',
+        subcategory: String(t.subcategory || '').trim(),
+        wallet: String(t.wallet || '').trim(),
+        comment: String(t.comment || '').trim().slice(0, 120)
+      };
+    })
+    .filter(Boolean);
+}
+
+function sanitizeRecurringItems(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  return rawList
+    .map((r) => {
+      if (!r || typeof r !== 'object') return null;
+      const title = String(r.title || '').trim();
+      const amountCents = Math.round(Number(r.amountCents));
+      const dayRaw = Math.round(Number(r.dayOfMonth));
+      const dayOfMonth = Number.isFinite(dayRaw) ? Math.max(1, Math.min(31, dayRaw)) : 1;
+      if (!title || !Number.isFinite(amountCents) || amountCents <= 0) return null;
+      return {
+        id: typeof r.id === 'string' && r.id.trim() ? r.id.trim() : generateId('rec'),
+        title: title.slice(0, 50),
+        amountCents,
+        dayOfMonth,
+        categoryId: String(r.categoryId || 'cat_subs').trim() || 'cat_subs',
+        categoryName: String(r.categoryName || 'Підписки').trim() || 'Підписки',
+        subcategory: String(r.subcategory || '').trim(),
+        wallet: String(r.wallet || '').trim(),
+        comment: String(r.comment || '').trim().slice(0, 120),
+        active: typeof r.active === 'boolean' ? r.active : true
+      };
+    })
+    .filter(Boolean);
+}
+
+function sanitizeFxRates(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const usd = Math.round(Number(src.USD));
+  const eur = Math.round(Number(src.EUR));
+  return {
+    USD: Number.isFinite(usd) && usd > 0 ? usd : DEFAULT_FX_RATES.USD,
+    EUR: Number.isFinite(eur) && eur > 0 ? eur : DEFAULT_FX_RATES.EUR
+  };
+}
+
+function sanitizeSecurityConfig(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    pinHash: typeof src.pinHash === 'string' ? src.pinHash.trim() : '',
+    credentialId: typeof src.credentialId === 'string' ? src.credentialId.trim() : ''
+  };
+}
+
 /** Очищує та нормалізує налаштування */
 function sanitizeSettings(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
@@ -212,9 +478,13 @@ function sanitizeSettings(raw) {
     : safeWallets[0];
 
   const rawBudget = Number(src.monthlyBudgetCents);
-  const monthlyBudgetCents = Number.isFinite(rawBudget) && rawBudget >= 0
+  const legacyBudgetCents = Number.isFinite(rawBudget) && rawBudget >= 0
     ? Math.round(rawBudget)
     : 0;
+
+  const hasBudgetConfig = src.budgetConfig && typeof src.budgetConfig === 'object';
+  const budgetConfig = sanitizeBudgetConfig(src.budgetConfig, legacyBudgetCents);
+  const monthlyBudgetCents = hasBudgetConfig ? budgetConfig.baseTotalCents : legacyBudgetCents;
 
   const rawBackup = Number(src.lastBackupAt);
   const lastBackupAt = Number.isFinite(rawBackup) && rawBackup > 0
@@ -227,7 +497,15 @@ function sanitizeSettings(raw) {
     wallets: safeWallets,
     defaultWallet,
     monthlyBudgetCents,
-    lastBackupAt
+    lastBackupAt,
+    budgetConfig,
+    walletInitialBalances: sanitizeWalletInitialBalances(src.walletInitialBalances),
+    quickTemplates: sanitizeQuickTemplates(src.quickTemplates),
+    recurringItems: sanitizeRecurringItems(src.recurringItems),
+    fxRates: sanitizeFxRates(src.fxRates),
+    hapticsEnabled: typeof src.hapticsEnabled === 'boolean' ? src.hapticsEnabled : true,
+    privacyMask: typeof src.privacyMask === 'boolean' ? src.privacyMask : false,
+    securityConfig: sanitizeSecurityConfig(src.securityConfig)
   };
 }
 
@@ -253,10 +531,7 @@ async function seedDefaultsIfNeeded(db) {
   const setCount = await requestToPromise(setStore.count());
   if (setCount === 0) {
     Object.keys(DEFAULT_SETTINGS).forEach((key) => {
-      const val = Array.isArray(DEFAULT_SETTINGS[key])
-        ? DEFAULT_SETTINGS[key].slice()
-        : DEFAULT_SETTINGS[key];
-      setStore.put({ key, value: val });
+      setStore.put({ key, value: cloneSettingValue(DEFAULT_SETTINGS[key]) });
     });
   }
 
@@ -272,11 +547,7 @@ export function close() {
   }
 }
 
-/**
- * Ініціалізує IndexedDB, створює об'єктні сховища та заповнює стартові дані.
- * @param {string} [customDbName] Ім'я бази даних (для ізольованих тестів)
- * @returns {Promise<IDBDatabase>}
- */
+/** Ініціалізує IndexedDB */
 export function init(customDbName = DEFAULT_DB_NAME) {
   const targetName = String(customDbName || DEFAULT_DB_NAME).trim() || DEFAULT_DB_NAME;
 
@@ -332,10 +603,7 @@ export function init(customDbName = DEFAULT_DB_NAME) {
   });
 }
 
-/**
- * Повертає всі записи витрат, відсортовані за датою (найновіші зверху),
- * а в межах дня — за часом створення (найновіші зверху).
- */
+/** Повертає всі операції, відсортовані за датою (найновіші зверху) */
 export async function getAllExpenses() {
   const db = await ensureDb();
   const tx = db.transaction(STORE_EXPENSES, 'readonly');
@@ -349,7 +617,7 @@ export async function getAllExpenses() {
   });
 }
 
-/** Створює або оновлює запис витрати */
+/** Створює або оновлює запис операції */
 export async function saveExpense(expense) {
   const db = await ensureDb();
   const sanitized = sanitizeExpense(expense);
@@ -359,7 +627,7 @@ export async function saveExpense(expense) {
   return sanitized;
 }
 
-/** Видаляє запис витрати за ідентифікатором */
+/** Видаляє запис за ідентифікатором */
 export async function deleteExpense(id) {
   const db = await ensureDb();
   const tx = db.transaction(STORE_EXPENSES, 'readwrite');
@@ -383,15 +651,16 @@ export async function getCategories() {
 }
 
 /**
- * Створює або оновлює категорію. Перевіряє унікальність назви (без урахування регістру).
- * Якщо назва існуючої категорії змінилась, оновлює categoryName у відповідних позиціях витрат.
+ * Створює або оновлює категорію. Перевіряє дублікати та синхронізує
+ * categoryName в історії витрат, швидких шаблонах і регулярних платежах.
  */
 export async function saveCategory(category) {
   const db = await ensureDb();
   const sanitized = sanitizeCategory(category, 999);
-  const tx = db.transaction([STORE_CATEGORIES, STORE_EXPENSES], 'readwrite');
+  const tx = db.transaction([STORE_CATEGORIES, STORE_EXPENSES, STORE_SETTINGS], 'readwrite');
   const catStore = tx.objectStore(STORE_CATEGORIES);
   const expStore = tx.objectStore(STORE_EXPENSES);
+  const setStore = tx.objectStore(STORE_SETTINGS);
 
   const allCats = await requestToPromise(catStore.getAll());
   const duplicate = allCats.find(
@@ -420,7 +689,6 @@ export async function saveCategory(category) {
 
   catStore.put(sanitized);
 
-  // Синхронізація назви категорії в історичних витратах при перейменуванні
   if (existing && existing.name !== sanitized.name) {
     const allExpenses = await requestToPromise(expStore.getAll());
     const now = Date.now();
@@ -438,15 +706,39 @@ export async function saveCategory(category) {
         expStore.put(Object.assign({}, exp, { items: nextItems, updatedAt: now }));
       }
     });
+
+    const tplRow = await requestToPromise(setStore.get('quickTemplates'));
+    if (tplRow && Array.isArray(tplRow.value)) {
+      let changed = false;
+      const nextTpls = tplRow.value.map((t) => {
+        if (t && t.categoryId === sanitized.id && t.categoryName !== sanitized.name) {
+          changed = true;
+          return Object.assign({}, t, { categoryName: sanitized.name });
+        }
+        return t;
+      });
+      if (changed) setStore.put({ key: 'quickTemplates', value: nextTpls });
+    }
+
+    const recRow = await requestToPromise(setStore.get('recurringItems'));
+    if (recRow && Array.isArray(recRow.value)) {
+      let changed = false;
+      const nextRecs = recRow.value.map((r) => {
+        if (r && r.categoryId === sanitized.id && r.categoryName !== sanitized.name) {
+          changed = true;
+          return Object.assign({}, r, { categoryName: sanitized.name });
+        }
+        return r;
+      });
+      if (changed) setStore.put({ key: 'recurringItems', value: nextRecs });
+    }
   }
 
   await txDone(tx);
   return sanitized;
 }
 
-/**
- * Перейменовує підкатегорію та синхронізує назву в історичних витратах в одній транзакції.
- */
+/** Перейменовує підкатегорію та синхронізує назву в історичних витратах */
 export async function renameSubcategory(catId, subIndex, rawNewName) {
   const newName = String(rawNewName || '').trim();
   if (!newName) {
@@ -507,9 +799,7 @@ export async function renameSubcategory(catId, subIndex, rawNewName) {
   return { category: updatedCat, oldName, newName };
 }
 
-/**
- * Оновлює порядок категорій згідно з переданим масивом ідентифікаторів.
- */
+/** Оновлює порядок категорій */
 export async function reorderCategories(orderedIds) {
   const db = await ensureDb();
   const tx = db.transaction(STORE_CATEGORIES, 'readwrite');
@@ -567,14 +857,10 @@ export async function getSettings() {
   const rows = await requestToPromise(tx.objectStore(STORE_SETTINGS).getAll());
   await txDone(tx);
 
-  const merged = {
-    theme: DEFAULT_SETTINGS.theme,
-    walletsEnabled: DEFAULT_SETTINGS.walletsEnabled,
-    wallets: DEFAULT_SETTINGS.wallets.slice(),
-    defaultWallet: DEFAULT_SETTINGS.defaultWallet,
-    monthlyBudgetCents: DEFAULT_SETTINGS.monthlyBudgetCents,
-    lastBackupAt: DEFAULT_SETTINGS.lastBackupAt
-  };
+  const merged = {};
+  Object.keys(DEFAULT_SETTINGS).forEach((k) => {
+    merged[k] = cloneSettingValue(DEFAULT_SETTINGS[k]);
+  });
 
   rows.forEach((row) => {
     if (row && row.key in merged) {
@@ -589,13 +875,37 @@ export async function getSettings() {
 export async function saveSetting(key, value) {
   const db = await ensureDb();
   const tx = db.transaction(STORE_SETTINGS, 'readwrite');
-  tx.objectStore(STORE_SETTINGS).put({ key, value });
+  const setStore = tx.objectStore(STORE_SETTINGS);
+  setStore.put({ key, value: cloneSettingValue(value) });
+
+  // Синхронізуємо legacy monthlyBudgetCents -> budgetConfig.baseTotalCents
+  if (key === 'monthlyBudgetCents') {
+    const existingCfg = await requestToPromise(setStore.get('budgetConfig'));
+    const nextCfg = sanitizeBudgetConfig(existingCfg && existingCfg.value, value);
+    nextCfg.baseTotalCents = Math.max(0, Math.round(Number(value) || 0));
+    setStore.put({ key: 'budgetConfig', value: nextCfg });
+  }
+
+  // Синхронізуємо budgetConfig -> legacy monthlyBudgetCents
+  if (key === 'budgetConfig') {
+    const nextCfg = sanitizeBudgetConfig(value, 0);
+    setStore.put({ key: 'budgetConfig', value: nextCfg });
+    setStore.put({ key: 'monthlyBudgetCents', value: nextCfg.baseTotalCents });
+  }
+
   await txDone(tx);
 }
 
+/** Зручна обгортка для атомарного збереження budgetConfig */
+export async function saveBudgetConfig(budgetConfig) {
+  const clean = sanitizeBudgetConfig(budgetConfig, 0);
+  await saveSetting('budgetConfig', clean);
+  return clean;
+}
+
 /**
- * Перейменовує рахунок, перевіряє дублікати, оновлює defaultWallet
- * та синхронізує назву в історичних витратах в одній транзакції.
+ * Перейменовує рахунок та синхронізує wallet, toWallet, defaultWallet,
+ * walletInitialBalances, quickTemplates та recurringItems в одній транзакції.
  */
 export async function renameWallet(walletIndex, rawNewName) {
   const newName = String(rawNewName || '').trim();
@@ -630,11 +940,47 @@ export async function renameWallet(walletIndex, rawNewName) {
   }
 
   if (oldName !== newName) {
+    // Синхронізація початкового балансу
+    const nextBalances = Object.assign({}, settings.walletInitialBalances);
+    if (Object.prototype.hasOwnProperty.call(nextBalances, oldName)) {
+      nextBalances[newName] = nextBalances[oldName];
+      delete nextBalances[oldName];
+      setStore.put({ key: 'walletInitialBalances', value: nextBalances });
+    }
+
+    // Синхронізація шаблонів
+    const nextTemplates = settings.quickTemplates.map((t) =>
+      t.wallet === oldName ? Object.assign({}, t, { wallet: newName }) : t
+    );
+    setStore.put({ key: 'quickTemplates', value: nextTemplates });
+
+    // Синхронізація регулярних платежів
+    const nextRecurring = settings.recurringItems.map((r) =>
+      r.wallet === oldName ? Object.assign({}, r, { wallet: newName }) : r
+    );
+    setStore.put({ key: 'recurringItems', value: nextRecurring });
+
+    // Синхронізація витрат, доходів і переказів (wallet та toWallet)
     const allExpenses = await requestToPromise(expStore.getAll());
     const now = Date.now();
     allExpenses.forEach((exp) => {
-      if (exp && exp.wallet === oldName) {
-        expStore.put(Object.assign({}, exp, { wallet: newName, updatedAt: now }));
+      if (!exp) return;
+      let changed = false;
+      const nextExp = Object.assign({}, exp);
+      if (exp.wallet === oldName) {
+        nextExp.wallet = newName;
+        changed = true;
+      }
+      if (exp.type === 'transfer' && exp.toWallet === oldName) {
+        nextExp.toWallet = newName;
+        if (Array.isArray(exp.items) && exp.items[0]) {
+          nextExp.items = [Object.assign({}, exp.items[0], { subcategory: newName })];
+        }
+        changed = true;
+      }
+      if (changed) {
+        nextExp.updatedAt = now;
+        expStore.put(nextExp);
       }
     });
   }
@@ -643,7 +989,10 @@ export async function renameWallet(walletIndex, rawNewName) {
   return { oldName, newName };
 }
 
-/** Формує повну резервну копію даних у форматі JSON-об'єкта */
+/**
+ * Формує повну резервну копію JSON.
+ * Поле securityConfig НЕ експортується, щоб не розкривати PIN-хеш або біометричний ключ.
+ */
 export async function exportBackup() {
   const [expenses, categories, settings] = await Promise.all([
     getAllExpenses(),
@@ -651,19 +1000,22 @@ export async function exportBackup() {
     getSettings()
   ]);
 
+  const safeSettings = Object.assign({}, settings);
+  safeSettings.securityConfig = { pinHash: '', credentialId: '' };
+
   return {
     app: 'vmy-fin',
     version: 1,
     exportedAt: new Date().toISOString(),
     expenses,
     categories,
-    settings
+    settings: safeSettings
   };
 }
 
 /**
  * Імпортує резервну копію JSON в одній транзакції.
- * Сумісно з резервними копіями version: 1 без нових полів налаштувань.
+ * Зберігає локальний securityConfig пристрою.
  */
 export async function importBackup(payload, mode) {
   if (!payload || typeof payload !== 'object') {
@@ -689,6 +1041,8 @@ export async function importBackup(payload, mode) {
     if (!Number(mergedRaw.lastBackupAt) && existingSettings.lastBackupAt > 0) {
       mergedRaw.lastBackupAt = existingSettings.lastBackupAt;
     }
+    // Завжди зберігаємо локальні налаштування безпеки цього пристрою
+    mergedRaw.securityConfig = existingSettings.securityConfig;
     cleanSettings = sanitizeSettings(mergedRaw);
   }
 
@@ -707,22 +1061,17 @@ export async function importBackup(payload, mode) {
     catsToWrite.forEach((cat) => catStore.put(cat));
 
     const settingsToWrite = cleanSettings || Object.assign({}, DEFAULT_SETTINGS, {
-      lastBackupAt: existingSettings.lastBackupAt || 0
+      lastBackupAt: existingSettings.lastBackupAt || 0,
+      securityConfig: existingSettings.securityConfig
     });
     Object.keys(settingsToWrite).forEach((key) => {
-      const val = Array.isArray(settingsToWrite[key])
-        ? settingsToWrite[key].slice()
-        : settingsToWrite[key];
-      setStore.put({ key, value: val });
+      setStore.put({ key, value: cloneSettingValue(settingsToWrite[key]) });
     });
   } else {
     cleanCategories.forEach((cat) => catStore.put(cat));
     if (cleanSettings) {
       Object.keys(cleanSettings).forEach((key) => {
-        const val = Array.isArray(cleanSettings[key])
-          ? cleanSettings[key].slice()
-          : cleanSettings[key];
-        setStore.put({ key, value: val });
+        setStore.put({ key, value: cloneSettingValue(cleanSettings[key]) });
       });
     }
   }
@@ -749,6 +1098,7 @@ const ExpenseDB = {
   deleteCategory,
   getSettings,
   saveSetting,
+  saveBudgetConfig,
   renameWallet,
   exportBackup,
   importBackup,

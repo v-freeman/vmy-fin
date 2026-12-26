@@ -2,7 +2,7 @@
  * Основний модуль-координатор PWA-додатку «Витрати» (ES-модулі, Local-first).
  */
 import ExpenseDB from './js/db.js';
-import { HISTORY_PAGE_SIZE } from './js/constants.js';
+import { HISTORY_PAGE_SIZE, PRIVACY_STORAGE_KEY, DEFAULT_FX_RATES } from './js/constants.js';
 import {
   getLocalTodayISO,
   getLocalDateWithOffset,
@@ -25,6 +25,13 @@ import {
   bindToastEvents
 } from './js/ui.js';
 import {
+  hashPin,
+  syncLockFlag,
+  registerBiometric,
+  initLockScreen,
+  lockApp
+} from './js/security.js';
+import {
   renderInputTab,
   renderSplitPanel,
   renderCategoryAndSubcategory,
@@ -37,9 +44,14 @@ import {
   addSplitPart,
   removeSplitPart,
   getActiveSplitPartIndexForCategory,
+  setTxType,
+  cycleCurrency,
   handleTogglePopularTag,
   handleKeypadPress,
   handleFillRemainder,
+  saveCurrentAsTemplate,
+  applyQuickTemplate,
+  deleteQuickTemplate,
   resetInputForm,
   startEditingExpense,
   duplicateExpenseToForm,
@@ -47,9 +59,21 @@ import {
 } from './js/views/input.js';
 import { renderHistoryTab } from './js/views/history.js';
 import {
+  renderBudgetTab,
+  saveTotalBudget,
+  saveCategoryBudget,
+  equalizeBudgetToCategories,
+  resetMonthBudgetOverride,
+  autofillBudgetFromPrevMonth,
+  addRecurringItem,
+  payRecurringItem,
+  deleteRecurringItem
+} from './js/views/budget.js';
+import {
   renderReportTab,
   handleExportCsv,
   handleExportJson,
+  handleShareBackup,
   handleImportFileSelected,
   executeImport
 } from './js/views/report.js';
@@ -57,7 +81,7 @@ import { renderSettingsModal } from './js/views/settings.js';
 
 let swRefreshing = false;
 
-/* ==================== ТЕМА ТА НАВІГАЦІЯ ==================== */
+/* ==================== ТЕМА, ПРИВАТНІСТЬ ТА НАВІГАЦІЯ ==================== */
 
 async function setTheme(themeSetting) {
   state.settings.theme = themeSetting;
@@ -65,26 +89,55 @@ async function setTheme(themeSetting) {
   await ExpenseDB.saveSetting('theme', themeSetting);
 }
 
+function applyPrivacyUI() {
+  const masked = Boolean(state.settings.privacyMask);
+  const btn = document.getElementById('privacyToggleBtn');
+  if (btn) {
+    btn.setAttribute('aria-pressed', masked ? 'true' : 'false');
+    btn.title = masked ? 'Показати суми' : 'Приховати суми';
+  }
+  if (masked) {
+    document.documentElement.setAttribute('data-privacy', 'masked');
+  } else {
+    document.documentElement.removeAttribute('data-privacy');
+  }
+  try {
+    if (masked) localStorage.setItem(PRIVACY_STORAGE_KEY, '1');
+    else localStorage.removeItem(PRIVACY_STORAGE_KEY);
+  } catch (_err) {
+    // Ігноруємо помилки доступу до localStorage
+  }
+}
+
+async function togglePrivacyMask() {
+  state.settings.privacyMask = !state.settings.privacyMask;
+  applyPrivacyUI();
+  await ExpenseDB.saveSetting('privacyMask', state.settings.privacyMask);
+  renderInputTab();
+  renderHistoryTab();
+  renderBudgetTab();
+  renderReportTab();
+}
+
 function switchTab(tabName) {
-  state.activeTab = tabName;
+  const valid = ['input', 'history', 'budget', 'report'].includes(tabName) ? tabName : 'input';
+  state.activeTab = valid;
   document.querySelectorAll('.tab-view').forEach((section) => {
-    const match = section.id === `view-${tabName}`;
+    const match = section.id === `view-${valid}`;
     section.hidden = !match;
     section.classList.toggle('is-active', match);
   });
   document.querySelectorAll('.nav-btn').forEach((btn) => {
-    const match = btn.dataset.tab === tabName;
+    const match = btn.dataset.tab === valid;
     btn.classList.toggle('is-active', match);
-    if (match) {
-      btn.setAttribute('aria-current', 'page');
-    } else {
-      btn.removeAttribute('aria-current');
-    }
+    if (match) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
   });
 
-  if (tabName === 'input') renderInputBudgetBar();
-  if (tabName === 'history') renderHistoryTab();
-  if (tabName === 'report') renderReportTab();
+  if (valid === 'input') renderInputTab();
+  if (valid === 'history') renderHistoryTab();
+  if (valid === 'budget') renderBudgetTab();
+  if (valid === 'report') renderReportTab();
   window.scrollTo({ top: 0 });
 }
 
@@ -108,10 +161,23 @@ async function reloadAllData() {
   if (!settings.wallets.includes(state.selectedWallet)) {
     state.selectedWallet = settings.defaultWallet || (settings.wallets[0] || '');
   }
+  if (!settings.wallets.includes(state.transferToWallet) || state.transferToWallet === state.selectedWallet) {
+    state.transferToWallet = settings.wallets.find((w) => w !== state.selectedWallet) || (settings.wallets[0] || '');
+  }
 
+  syncLockFlag(Boolean(settings.securityConfig && settings.securityConfig.pinHash));
   applyTheme(settings.theme);
+  applyPrivacyUI();
   renderInputTab();
   renderHistoryTab();
+  renderBudgetTab();
+  renderReportTab();
+}
+
+function rerenderDependentViews() {
+  renderInputTab();
+  renderHistoryTab();
+  renderBudgetTab();
   renderReportTab();
 }
 
@@ -121,9 +187,13 @@ function promptDeleteExpense(id, triggerEl) {
   const exp = state.expenses.find((e) => e.id === id);
   if (!exp) return;
 
-  const summaryLabel = exp.isSplit
-    ? `Спліт чека (${formatMoney(exp.amountCents)}) за ${exp.date}`
-    : `${(exp.items[0] && exp.items[0].categoryName) || 'Інше'} — ${formatMoney(exp.amountCents)} (${exp.date})`;
+  const summaryLabel = exp.type === 'income'
+    ? `Дохід: ${exp.incomeSource || 'Дохід'} (+${formatMoney(exp.amountCents)}) за ${exp.date}`
+    : (exp.type === 'transfer'
+      ? `Переказ ${exp.wallet} → ${exp.toWallet} (${formatMoney(exp.amountCents)}) за ${exp.date}`
+      : (exp.isSplit
+        ? `Спліт чека (${formatMoney(exp.amountCents)}) за ${exp.date}`
+        : `${(exp.items[0] && exp.items[0].categoryName) || 'Інше'} — ${formatMoney(exp.amountCents)} (${exp.date})`));
 
   openConfirmModal({
     title: 'Видалити цей запис?',
@@ -138,10 +208,7 @@ function promptDeleteExpense(id, triggerEl) {
           resetInputForm();
         }
         state.expenses = await ExpenseDB.getAllExpenses();
-        renderInputBudgetBar();
-        renderPopularTags();
-        renderHistoryTab();
-        renderReportTab();
+        rerenderDependentViews();
 
         showToast('Запис видалено', {
           duration: 5000,
@@ -149,10 +216,7 @@ function promptDeleteExpense(id, triggerEl) {
           onAction: async () => {
             await ExpenseDB.saveExpense(snapshot);
             state.expenses = await ExpenseDB.getAllExpenses();
-            renderInputBudgetBar();
-            renderPopularTags();
-            renderHistoryTab();
-            renderReportTab();
+            rerenderDependentViews();
             showToast('Запис відновлено');
           }
         });
@@ -164,29 +228,6 @@ function promptDeleteExpense(id, triggerEl) {
 }
 
 /* ==================== ДІЇ НАЛАШТУВАНЬ ==================== */
-
-async function handleBudgetSave() {
-  const input = document.getElementById('monthlyBudgetInput');
-  if (!input) return;
-  const raw = input.value.trim().replace(',', '.');
-  let cents = 0;
-
-  if (raw !== '') {
-    const val = Number(raw);
-    if (!Number.isFinite(val) || val < 0) {
-      showToast('Вкажіть коректну суму бюджету.');
-      return;
-    }
-    cents = Math.round(val * 100);
-  }
-
-  state.settings.monthlyBudgetCents = cents;
-  await ExpenseDB.saveSetting('monthlyBudgetCents', cents);
-  renderSettingsModal();
-  renderInputBudgetBar();
-  renderReportTab();
-  showToast(cents > 0 ? `Бюджет збережено: ${formatMoney(cents)}` : 'Ліміт бюджету вимкнено');
-}
 
 async function handleAddWallet() {
   const input = document.getElementById('newWalletInput');
@@ -203,7 +244,7 @@ async function handleAddWallet() {
   await ExpenseDB.saveSetting('wallets', state.settings.wallets);
   input.value = '';
   renderSettingsModal();
-  renderWallets();
+  rerenderDependentViews();
   showToast('Рахунок додано');
 }
 
@@ -224,6 +265,7 @@ async function handleAddCategory() {
     input.value = '';
     renderSettingsModal();
     renderCategoryAndSubcategory();
+    renderBudgetTab();
     showToast('Категорію додано');
   } catch (err) {
     showToast(err && err.message ? err.message : 'Не вдалося додати категорію.');
@@ -245,15 +287,103 @@ async function handleMoveCategory(catId, direction) {
     state.categories = await ExpenseDB.reorderCategories(orderedIds);
     renderSettingsModal();
     renderCategoryAndSubcategory();
+    renderBudgetTab();
   } catch (_err) {
     showToast('Не вдалося змінити порядок категорій.');
   }
+}
+
+async function handleSaveFxSettings() {
+  const usdVal = Number(document.getElementById('fxUsdInput').value.replace(',', '.'));
+  const eurVal = Number(document.getElementById('fxEurInput').value.replace(',', '.'));
+  if (!Number.isFinite(usdVal) || usdVal <= 0 || !Number.isFinite(eurVal) || eurVal <= 0) {
+    showToast('Вкажіть коректні курси валют.');
+    return;
+  }
+  const nextFx = {
+    USD: Math.round(usdVal * 100),
+    EUR: Math.round(eurVal * 100)
+  };
+  state.settings.fxRates = nextFx;
+  await ExpenseDB.saveSetting('fxRates', nextFx);
+  renderInputTab();
+  showToast('Курси валют збережено');
+}
+
+async function handleSavePin() {
+  const input = document.getElementById('newPinInput');
+  if (!input) return;
+  const pin = input.value.trim();
+  if (!/^\d{4}$/.test(pin)) {
+    showToast('PIN-код має містити рівно 4 цифри.');
+    return;
+  }
+  try {
+    const pinHash = await hashPin(pin);
+    const nextSec = Object.assign({}, state.settings.securityConfig || {}, { pinHash });
+    state.settings.securityConfig = nextSec;
+    await ExpenseDB.saveSetting('securityConfig', nextSec);
+    syncLockFlag(true);
+    input.value = '';
+    await renderSettingsModal();
+    showToast('PIN-код встановлено');
+  } catch (err) {
+    showToast(err && err.message ? err.message : 'Не вдалося зберегти PIN.');
+  }
+}
+
+/* ==================== СВАЙП ПО МІСЯЦЯХ ==================== */
+
+function bindMonthSwipeGestures() {
+  document.querySelectorAll('.month-nav[data-swipe-target]').forEach((nav) => {
+    let startX = null;
+    nav.addEventListener('touchstart', (e) => {
+      if (e.touches && e.touches[0]) startX = e.touches[0].clientX;
+    }, { passive: true });
+
+    nav.addEventListener('touchend', (e) => {
+      if (startX === null || !e.changedTouches || !e.changedTouches[0]) return;
+      const dx = e.changedTouches[0].clientX - startX;
+      startX = null;
+      if (Math.abs(dx) < 55) return;
+      const delta = dx < 0 ? 1 : -1;
+      const target = nav.dataset.swipeTarget;
+      if (target === 'history') {
+        state.historyMonth = shiftMonthISO(state.historyMonth, delta);
+        state.historyAllMonths = false;
+        state.historyVisibleLimit = HISTORY_PAGE_SIZE;
+        renderHistoryTab();
+      } else if (target === 'budget') {
+        state.budgetMonth = shiftMonthISO(state.budgetMonth, delta);
+        renderBudgetTab();
+      } else if (target === 'report') {
+        state.reportMonth = shiftMonthISO(state.reportMonth, delta);
+        renderReportTab();
+      }
+    }, { passive: true });
+  });
 }
 
 /* ==================== ОБРОБНИКИ ПОДІЙ ==================== */
 
 function bindEvents() {
   bindToastEvents();
+  bindMonthSwipeGestures();
+
+  // Логотип у шапці -> головна вкладка «Ввід»
+  const homeLogoLink = document.getElementById('homeLogoLink');
+  if (homeLogoLink) {
+    homeLogoLink.addEventListener('click', (event) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      event.preventDefault();
+      if (window.location.search && window.history && typeof window.history.replaceState === 'function') {
+        window.history.replaceState(null, '', window.location.pathname);
+      }
+      switchTab('input');
+    });
+  }
 
   // Навігація по нижній панелі
   document.querySelector('.bottom-nav').addEventListener('click', (event) => {
@@ -262,20 +392,23 @@ function bindEvents() {
     switchTab(btn.dataset.tab);
   });
 
-  // Кнопка швидкого перемикання теми в хедері
+  // Конфіденційність
+  document.getElementById('privacyToggleBtn').addEventListener('click', togglePrivacyMask);
+
+  // Тема
   document.getElementById('themeToggleBtn').addEventListener('click', () => {
     const currentResolved = getResolvedTheme(state.settings.theme);
     setTheme(currentResolved === 'dark' ? 'light' : 'dark');
   });
 
-  // Відкриття налаштувань
-  document.getElementById('settingsBtn').addEventListener('click', (event) => {
+  // Налаштування
+  document.getElementById('settingsBtn').addEventListener('click', async (event) => {
     state.editingWalletIndex = null;
-    renderSettingsModal();
+    await renderSettingsModal();
     openModal('settingsModal', event.currentTarget);
   });
 
-  // Встановлення PWA (якщо доступно)
+  // Встановлення PWA
   document.getElementById('installBtn').addEventListener('click', async () => {
     if (!state.deferredInstallPrompt) return;
     state.deferredInstallPrompt.prompt();
@@ -291,12 +424,30 @@ function bindEvents() {
     handleKeypadPress(btn.dataset.key);
   });
 
-  // Оновлення підсвітки швидкої дати та популярних тегів
+  // Курс валюти на екрані вводу
+  const fxInput = document.getElementById('fxRateInput');
+  if (fxInput) {
+    fxInput.addEventListener('change', async () => {
+      const code = state.inputCurrency;
+      if (code !== 'USD' && code !== 'EUR') return;
+      const val = Number(fxInput.value.replace(',', '.'));
+      if (!Number.isFinite(val) || val <= 0) return;
+      const nextRates = Object.assign({}, DEFAULT_FX_RATES, state.settings.fxRates);
+      nextRates[code] = Math.round(val * 100);
+      state.settings.fxRates = nextRates;
+      await ExpenseDB.saveSetting('fxRates', nextRates);
+      renderInputTab();
+    });
+  }
+
   document.getElementById('expenseDate').addEventListener('change', renderQuickDates);
   document.getElementById('expenseComment').addEventListener('input', renderPopularTags);
 
-  // Глобальна клавіатура: спочатку модальні вікна (Escape + Tab trap), потім калькулятор
+  // Глобальна клавіатура (ігнорується, коли відкритий lockScreen)
   document.addEventListener('keydown', (event) => {
+    const lockEl = document.getElementById('lockScreen');
+    if (lockEl && !lockEl.hidden) return;
+
     const topModal = getTopModalId();
     if (topModal) {
       if (event.key === 'Escape') {
@@ -314,9 +465,12 @@ function bindEvents() {
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
     const k = event.key;
-    if (/^\d$/.test(k) || k === '+' || k === '-' || k === '.') {
+    if (/^\d$/.test(k) || k === '+' || k === '-' || k === '*' || k === '.') {
       event.preventDefault();
       handleKeypadPress(k);
+    } else if (k === 'x' || k === 'X' || k === '×') {
+      event.preventDefault();
+      handleKeypadPress('*');
     } else if (k === ',') {
       event.preventDefault();
       handleKeypadPress('.');
@@ -332,20 +486,22 @@ function bindEvents() {
     }
   });
 
-  // Керування сплітом та формою
+  // Спліт, збереження та шаблон
   document.getElementById('splitToggleBtn').addEventListener('click', enterSplitMode);
   document.getElementById('splitExitBtn').addEventListener('click', exitSplitMode);
   document.getElementById('fillRemainderBtn').addEventListener('click', handleFillRemainder);
   document.getElementById('cancelEditBtn').addEventListener('click', resetInputForm);
   document.getElementById('addSplitPartBtn').addEventListener('click', addSplitPart);
+  document.getElementById('saveTemplateBtn').addEventListener('click', saveCurrentAsTemplate);
   document.getElementById('saveExpenseBtn').addEventListener('click', () => {
     handleSaveExpense(() => {
       renderHistoryTab();
+      renderBudgetTab();
       renderReportTab();
     });
   });
 
-  // Пошук і фільтри історії (з debounce 150 мс)
+  // Пошук і фільтри історії
   const debouncedHistorySearch = debounce((val) => {
     state.historyQuery = val;
     state.historyVisibleLimit = HISTORY_PAGE_SIZE;
@@ -374,7 +530,20 @@ function bindEvents() {
     renderHistoryTab();
   });
 
-  // Фільтр місяця звіту
+  // Місяць бюджету
+  document.getElementById('budgetMonthInput').addEventListener('change', (event) => {
+    if (event.target.value) {
+      state.budgetMonth = event.target.value;
+      renderBudgetTab();
+    }
+  });
+
+  document.getElementById('addRecurringForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    await addRecurringItem(() => renderInputTab());
+  });
+
+  // Місяць звіту і фільтр тренду
   document.getElementById('reportMonthInput').addEventListener('change', (event) => {
     if (event.target.value) {
       state.reportMonth = event.target.value;
@@ -382,8 +551,14 @@ function bindEvents() {
     }
   });
 
-  // Експорт та імпорт
+  document.getElementById('trendCategorySelect').addEventListener('change', (event) => {
+    state.trendCategoryFilter = event.target.value || '';
+    renderReportTab();
+  });
+
+  // Експорт, шеринг та імпорт
   document.getElementById('exportCsvBtn').addEventListener('click', handleExportCsv);
+  document.getElementById('shareJsonBtn').addEventListener('click', handleShareBackup);
   document.getElementById('exportJsonBtn').addEventListener('click', handleExportJson);
   document.getElementById('importJsonBtn').addEventListener('click', () => {
     const input = document.getElementById('importFileInput');
@@ -395,31 +570,22 @@ function bindEvents() {
     handleImportFileSelected(file);
   });
 
-  // Підтвердження дій та імпорту
+  // Підтвердження
   document.getElementById('confirmDeleteBtn').addEventListener('click', runPendingConfirm);
   document.getElementById('importMergeBtn').addEventListener('click', () => executeImport('merge', reloadAllData));
   document.getElementById('importReplaceBtn').addEventListener('click', () => executeImport('replace', reloadAllData));
 
-  // Налаштування: бюджет і додавання елементів через форми (підтримка Enter)
-  document.getElementById('budgetForm').addEventListener('submit', (event) => {
+  // Налаштування: форми
+  document.getElementById('fxSettingsForm').addEventListener('submit', (event) => {
     event.preventDefault();
-    handleBudgetSave();
-  });
-  document.getElementById('clearBudgetBtn').addEventListener('click', async () => {
-    state.settings.monthlyBudgetCents = 0;
-    await ExpenseDB.saveSetting('monthlyBudgetCents', 0);
-    renderSettingsModal();
-    renderInputBudgetBar();
-    renderReportTab();
-    showToast('Ліміт бюджету вимкнено');
+    handleSaveFxSettings();
   });
 
   document.getElementById('toggleWalletsBtn').addEventListener('click', async () => {
     state.settings.walletsEnabled = !state.settings.walletsEnabled;
     await ExpenseDB.saveSetting('walletsEnabled', state.settings.walletsEnabled);
     renderSettingsModal();
-    renderWallets();
-    renderReportTab();
+    rerenderDependentViews();
   });
 
   document.getElementById('addWalletForm').addEventListener('submit', (event) => {
@@ -432,13 +598,51 @@ function bindEvents() {
     handleAddCategory();
   });
 
-  // Делегована обробка submit для динамічних форм у налаштуваннях
-  document.body.addEventListener('submit', handleDelegatedSubmit);
+  document.getElementById('toggleHapticsBtn').addEventListener('click', async () => {
+    state.settings.hapticsEnabled = state.settings.hapticsEnabled === false;
+    await ExpenseDB.saveSetting('hapticsEnabled', state.settings.hapticsEnabled);
+    renderSettingsModal();
+  });
 
-  // Єдиний делегований обробник кліків по data-action
+  document.getElementById('pinSetupForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    handleSavePin();
+  });
+
+  document.getElementById('disablePinBtn').addEventListener('click', async () => {
+    const nextSec = { pinHash: '', credentialId: '' };
+    state.settings.securityConfig = nextSec;
+    await ExpenseDB.saveSetting('securityConfig', nextSec);
+    syncLockFlag(false);
+    await renderSettingsModal();
+    showToast('PIN-код вимкнено');
+  });
+
+  document.getElementById('toggleBiometricBtn').addEventListener('click', async () => {
+    const sec = Object.assign({}, state.settings.securityConfig || { pinHash: '', credentialId: '' });
+    if (sec.credentialId) {
+      sec.credentialId = '';
+      state.settings.securityConfig = sec;
+      await ExpenseDB.saveSetting('securityConfig', sec);
+      await renderSettingsModal();
+      showToast('Біометрію вимкнено');
+      return;
+    }
+    try {
+      const credentialId = await registerBiometric();
+      sec.credentialId = credentialId;
+      state.settings.securityConfig = sec;
+      await ExpenseDB.saveSetting('securityConfig', sec);
+      await renderSettingsModal();
+      showToast('Біометрію увімкнено');
+    } catch (_err) {
+      showToast('Не вдалося налаштувати біометрію.');
+    }
+  });
+
+  document.body.addEventListener('submit', handleDelegatedSubmit);
   document.body.addEventListener('click', handleDelegatedAction);
 
-  // Реакція на зміну системної теми
   if (window.matchMedia) {
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
       if (state.settings.theme === 'system') applyTheme('system');
@@ -454,6 +658,43 @@ async function handleDelegatedSubmit(event) {
   const action = form.dataset.formAction;
 
   switch (action) {
+    case 'save-total-budget': {
+      const input = form.querySelector('#budgetTotalLimitInput');
+      await saveTotalBudget(input ? input.value : '', () => {
+        renderInputTab();
+        renderReportTab();
+      });
+      return;
+    }
+
+    case 'save-cat-budget': {
+      const input = form.querySelector('.budget-cat-input');
+      await saveCategoryBudget(form.dataset.catId, input ? input.value : '', () => {
+        renderInputTab();
+        renderReportTab();
+      });
+      return;
+    }
+
+    case 'save-wallet-balance': {
+      const walletName = form.dataset.name;
+      const input = form.querySelector('.wallet-init-input');
+      if (!walletName || !input) return;
+      const raw = input.value.trim().replace(',', '.');
+      const val = raw === '' ? 0 : Number(raw);
+      if (!Number.isFinite(val)) {
+        showToast('Вкажіть коректний баланс.');
+        return;
+      }
+      const nextBalances = Object.assign({}, state.settings.walletInitialBalances);
+      nextBalances[walletName] = Math.round(val * 100);
+      state.settings.walletInitialBalances = nextBalances;
+      await ExpenseDB.saveSetting('walletInitialBalances', nextBalances);
+      rerenderDependentViews();
+      showToast('Початковий баланс збережено');
+      return;
+    }
+
     case 'save-wallet-rename': {
       const idx = Number(form.dataset.index);
       const input = document.getElementById(`editWalletInput_${idx}`);
@@ -462,6 +703,7 @@ async function handleDelegatedSubmit(event) {
       try {
         const res = await ExpenseDB.renameWallet(idx, newName);
         if (state.selectedWallet === res.oldName) state.selectedWallet = res.newName;
+        if (state.transferToWallet === res.oldName) state.transferToWallet = res.newName;
         state.editingWalletIndex = null;
         await reloadAllData();
         renderSettingsModal();
@@ -563,8 +805,50 @@ async function handleDelegatedAction(event) {
       await setTheme(el.dataset.theme);
       return;
 
-    case 'go-to-report':
-      switchTab('report');
+    case 'go-to-budget':
+      switchTab('budget');
+      return;
+
+    case 'open-budget-from-settings':
+      closeModal('settingsModal');
+      switchTab('budget');
+      return;
+
+    case 'set-tx-type':
+      setTxType(el.dataset.type);
+      return;
+
+    case 'cycle-currency':
+      cycleCurrency();
+      return;
+
+    case 'apply-template':
+      applyQuickTemplate(el.dataset.id);
+      return;
+
+    case 'delete-template':
+      await deleteQuickTemplate(el.dataset.id);
+      return;
+
+    case 'select-income-source':
+      state.selectedIncomeSource = el.dataset.name;
+      renderInputTab();
+      return;
+
+    case 'select-transfer-from':
+      state.selectedWallet = el.dataset.name;
+      if (state.transferToWallet === state.selectedWallet) {
+        state.transferToWallet = state.settings.wallets.find((w) => w !== state.selectedWallet) || '';
+      }
+      renderInputTab();
+      return;
+
+    case 'select-transfer-to':
+      state.transferToWallet = el.dataset.name;
+      if (state.selectedWallet === state.transferToWallet) {
+        state.selectedWallet = state.settings.wallets.find((w) => w !== state.transferToWallet) || '';
+      }
+      renderInputTab();
       return;
 
     case 'set-quick-date': {
@@ -596,6 +880,7 @@ async function handleDelegatedAction(event) {
           state.selectedCategoryId = catId;
           state.selectedSubcategory = '';
         }
+        renderInputTab();
       } else {
         const partIdx = getActiveSplitPartIndexForCategory();
         const part = state.splitParts[partIdx];
@@ -607,8 +892,8 @@ async function handleDelegatedAction(event) {
           state.splitTarget = partIdx;
         }
         renderSplitPanel();
+        renderCategoryAndSubcategory();
       }
-      renderCategoryAndSubcategory();
       return;
     }
 
@@ -633,6 +918,7 @@ async function handleDelegatedAction(event) {
       renderWallets();
       return;
 
+    /* Історія */
     case 'history-prev-month':
       state.historyMonth = shiftMonthISO(state.historyMonth, -1);
       state.historyAllMonths = false;
@@ -679,11 +965,65 @@ async function handleDelegatedAction(event) {
       state.historyVisibleLimit = HISTORY_PAGE_SIZE;
       const input = document.getElementById('historySearchInput');
       if (input) input.value = tag;
-      renderHistoryTab();
+      if (el.dataset.openHistory === 'true') {
+        switchTab('history');
+      } else {
+        renderHistoryTab();
+      }
       showToast(`Фільтр: ${tag}`);
       return;
     }
 
+    /* Бюджет */
+    case 'budget-prev-month':
+      state.budgetMonth = shiftMonthISO(state.budgetMonth, -1);
+      renderBudgetTab();
+      return;
+
+    case 'budget-next-month':
+      state.budgetMonth = shiftMonthISO(state.budgetMonth, 1);
+      renderBudgetTab();
+      return;
+
+    case 'set-budget-scope':
+      state.budgetEditScope = el.dataset.scope === 'month' ? 'month' : 'base';
+      renderBudgetTab();
+      return;
+
+    case 'equalize-budget-total':
+      await equalizeBudgetToCategories(() => {
+        renderInputTab();
+        renderReportTab();
+      });
+      return;
+
+    case 'reset-budget-override':
+      await resetMonthBudgetOverride(() => {
+        renderInputTab();
+        renderReportTab();
+      });
+      return;
+
+    case 'autofill-budget-prev-month':
+      await autofillBudgetFromPrevMonth(() => {
+        renderInputTab();
+        renderReportTab();
+      });
+      return;
+
+    case 'pay-recurring':
+      await payRecurringItem(el.dataset.id, el.dataset.month, () => {
+        renderInputTab();
+        renderHistoryTab();
+        renderReportTab();
+      });
+      return;
+
+    case 'delete-recurring':
+      deleteRecurringItem(el.dataset.id, el, () => renderInputTab());
+      return;
+
+    /* Звіт */
     case 'report-prev-month':
       state.reportMonth = shiftMonthISO(state.reportMonth, -1);
       renderReportTab();
@@ -691,6 +1031,11 @@ async function handleDelegatedAction(event) {
 
     case 'report-next-month':
       state.reportMonth = shiftMonthISO(state.reportMonth, 1);
+      renderReportTab();
+      return;
+
+    case 'set-tag-scope':
+      state.tagReportScope = el.dataset.scope === 'all' ? 'all' : 'month';
       renderReportTab();
       return;
 
@@ -710,7 +1055,7 @@ async function handleDelegatedAction(event) {
 
     case 'drilldown-history': {
       const type = el.dataset.filterType;
-      state.historyMonth = state.reportMonth;
+      state.historyMonth = el.dataset.sourceMonth || state.reportMonth;
       state.historyAllMonths = false;
       state.historyQuery = '';
       state.historyVisibleLimit = HISTORY_PAGE_SIZE;
@@ -727,6 +1072,8 @@ async function handleDelegatedAction(event) {
         };
       } else if (type === 'wallet') {
         state.historyFilter = { type: 'wallet', wallet: el.dataset.wallet || '' };
+      } else if (type === 'date') {
+        state.historyFilter = { type: 'date', date: el.dataset.date || '' };
       } else {
         state.historyFilter = null;
       }
@@ -792,7 +1139,7 @@ async function handleDelegatedAction(event) {
 
       openConfirmModal({
         title: `Видалити рахунок «${removed}»?`,
-        description: 'Існуючі витрати збережуть свою назву рахунку в історії.',
+        description: 'Існуючі операції збережуть свою назву рахунку в історії.',
         confirmLabel: 'Видалити',
         triggerEl: el,
         onConfirm: async () => {
@@ -809,7 +1156,7 @@ async function handleDelegatedAction(event) {
           await ExpenseDB.saveSetting('wallets', nextWallets);
           await ExpenseDB.saveSetting('defaultWallet', nextDefault);
           renderSettingsModal();
-          renderWallets();
+          rerenderDependentViews();
 
           showToast(`Рахунок «${removed}» видалено`, {
             duration: 5000,
@@ -820,7 +1167,7 @@ async function handleDelegatedAction(event) {
               await ExpenseDB.saveSetting('wallets', prevWallets);
               await ExpenseDB.saveSetting('defaultWallet', prevDefault);
               renderSettingsModal();
-              renderWallets();
+              rerenderDependentViews();
               showToast('Рахунок відновлено');
             }
           });
@@ -857,6 +1204,7 @@ async function handleDelegatedAction(event) {
         state.categories = await ExpenseDB.getCategories();
         renderSettingsModal();
         renderCategoryAndSubcategory();
+        renderBudgetTab();
         showToast('Ілюстрацію оновлено');
       } catch (err) {
         showToast(err && err.message ? err.message : 'Не вдалося оновити ілюстрацію.');
@@ -1000,18 +1348,51 @@ function requestPersistentStorage() {
   }
 }
 
+function getInitialTabFromUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get('tab');
+    if (tab && ['input', 'history', 'budget', 'report'].includes(tab)) {
+      return tab;
+    }
+  } catch (_err) {
+    // Ігноруємо помилки URLSearchParams
+  }
+  return 'input';
+}
+
 async function bootstrap() {
   registerServiceWorker();
   requestPersistentStorage();
+  initLockScreen();
   bindEvents();
 
   document.getElementById('expenseDate').value = getLocalTodayISO();
   document.getElementById('historyMonthInput').value = state.historyMonth;
+  document.getElementById('budgetMonthInput').value = state.budgetMonth;
   document.getElementById('reportMonthInput').value = state.reportMonth;
 
   try {
     await ExpenseDB.init();
     await reloadAllData();
+
+    const initialTab = getInitialTabFromUrl();
+    if (initialTab !== 'input') {
+      switchTab(initialTab);
+    }
+
+    const sec = state.settings.securityConfig;
+    if (sec && sec.pinHash) {
+      await lockApp(sec, {
+        tryBio: Boolean(sec.credentialId),
+        onUnlock: () => {
+          state.isUnlocked = true;
+        }
+      });
+    } else {
+      state.isUnlocked = true;
+      document.documentElement.removeAttribute('data-locked');
+    }
   } catch (err) {
     console.error('Помилка ініціалізації додатку:', err);
     showToast('Помилка відкриття локальної бази даних.');

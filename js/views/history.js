@@ -3,6 +3,7 @@ import {
   formatMonthLabel,
   formatDayHeading,
   formatMoney,
+  formatSensitiveMoney,
   formatCommentHtml
 } from '../utils.js';
 import {
@@ -21,14 +22,48 @@ function getActiveFilterLabel(filter) {
   if (filter.type === 'wallet') {
     return `Рахунок: ${filter.wallet || 'Без рахунку'}`;
   }
+  if (filter.type === 'date') {
+    return `Дата: ${filter.date}`;
+  }
+  if (filter.type === 'txType') {
+    if (filter.txType === 'income') return 'Доходи';
+    if (filter.txType === 'transfer') return 'Перекази';
+    return 'Витрати';
+  }
   return '';
 }
 
 function renderExpenseCardHtml(exp) {
-  const isSplit = exp.isSplit && exp.items.length > 1;
+  const txType = exp.type || 'expense';
+  const isIncome = txType === 'income';
+  const isTransfer = txType === 'transfer';
+  const isSplit = !isIncome && !isTransfer && exp.isSplit && exp.items.length > 1;
   let bodyHtml = '';
 
-  if (isSplit) {
+  if (isIncome) {
+    const source = exp.incomeSource || (exp.items[0] && exp.items[0].categoryName) || 'Дохід';
+    bodyHtml = `
+      <div class="expense-card__main">
+        <div class="expense-card__info">
+          <div class="expense-card__title">${escapeHtml(source)}</div>
+          <div class="expense-card__sub">Дохід</div>
+        </div>
+        <div class="expense-card__amount expense-card__amount--income">+${escapeHtml(formatMoney(exp.amountCents))}</div>
+      </div>
+    `;
+  } else if (isTransfer) {
+    const fromW = exp.wallet || '—';
+    const toW = exp.toWallet || (exp.items[0] && exp.items[0].subcategory) || '—';
+    bodyHtml = `
+      <div class="expense-card__main">
+        <div class="expense-card__info">
+          <div class="expense-card__title">Переказ</div>
+          <div class="expense-card__sub">${escapeHtml(fromW)} → ${escapeHtml(toW)}</div>
+        </div>
+        <div class="expense-card__amount">⇄ ${escapeHtml(formatMoney(exp.amountCents))}</div>
+      </div>
+    `;
+  } else if (isSplit) {
     const lines = exp.items
       .map((it) => {
         const title = it.subcategory ? `${it.categoryName} · ${it.subcategory}` : it.categoryName;
@@ -64,11 +99,20 @@ function renderExpenseCardHtml(exp) {
   }
 
   const badges = [];
-  if (exp.wallet) badges.push(`<span class="badge">${escapeHtml(exp.wallet)}</span>`);
+  if (isIncome) badges.push('<span class="badge badge--income">Дохід</span>');
+  if (isTransfer) badges.push('<span class="badge badge--transfer">Переказ</span>');
+  if (!isTransfer && exp.wallet) badges.push(`<span class="badge">${escapeHtml(exp.wallet)}</span>`);
   if (isSplit) badges.push('<span class="badge badge--strong">Спліт</span>');
+  if (exp.currencyMeta && exp.currencyMeta.code) {
+    const sym = exp.currencyMeta.code === 'USD' ? '$' : '€';
+    const orig = (exp.currencyMeta.originalCents / 100).toFixed(2).replace(/\.00$/, '');
+    badges.push(`<span class="badge">${orig} ${sym}</span>`);
+  }
+
+  const cardExtraClass = isIncome ? 'expense-card--income' : '';
 
   return `
-    <article class="expense-card" data-id="${escapeHtml(exp.id)}">
+    <article class="expense-card ${cardExtraClass}" data-id="${escapeHtml(exp.id)}">
       ${bodyHtml}
       ${exp.comment ? `<div class="expense-card__comment">${formatCommentHtml(exp.comment, true)}</div>` : ''}
       ${badges.length > 0 ? `<div class="expense-card__badges">${badges.join('')}</div>` : ''}
@@ -89,6 +133,7 @@ export function renderHistoryTab() {
   const activeFilterEl = document.getElementById('historyActiveFilter');
   const summaryEl = document.getElementById('historySummary');
   const listEl = document.getElementById('historyList');
+  const masked = Boolean(state.settings.privacyMask);
 
   if (monthInputEl) monthInputEl.value = state.historyMonth;
   if (monthLabelEl) {
@@ -125,25 +170,23 @@ export function renderHistoryTab() {
     listEl.innerHTML = `<div class="empty-state">${
       hasFilter
         ? 'За вашим фільтром нічого не знайдено.'
-        : 'За вибраний період витрат ще немає.'
+        : 'За вибраний період операцій ще немає.'
     }</div>`;
     return;
   }
 
-  const periodTotalCents = filtered.reduce(
-    (sum, e) => sum + getMatchingExpenseCents(e, state.historyFilter),
-    0
-  );
+  const periodTotalCents = filtered.reduce((sum, e) => {
+    if (e.type === 'transfer' && !state.historyFilter) return sum;
+    return sum + getMatchingExpenseCents(e, state.historyFilter);
+  }, 0);
   summaryEl.hidden = false;
   summaryEl.innerHTML = `
     <span>Записів: ${filtered.length}</span>
-    <span>Разом: ${escapeHtml(formatMoney(periodTotalCents))}</span>
+    <span>Разом: ${escapeHtml(formatSensitiveMoney(periodTotalCents, masked))}</span>
   `;
 
-  // Пагінація: показуємо перші historyVisibleLimit записів
   const visibleItems = filtered.slice(0, state.historyVisibleLimit);
 
-  // Групування за днем
   const groups = new Map();
   visibleItems.forEach((exp) => {
     if (!groups.has(exp.date)) groups.set(exp.date, []);
@@ -152,16 +195,16 @@ export function renderHistoryTab() {
 
   const html = [];
   groups.forEach((dayItems, dateIso) => {
-    const dayTotalCents = dayItems.reduce(
-      (sum, e) => sum + getMatchingExpenseCents(e, state.historyFilter),
-      0
-    );
+    const dayExpenseCents = dayItems.reduce((sum, e) => {
+      if (e.type === 'income' || e.type === 'transfer') return sum;
+      return sum + getMatchingExpenseCents(e, state.historyFilter);
+    }, 0);
     const cardsHtml = dayItems.map((exp) => renderExpenseCardHtml(exp)).join('');
     html.push(`
       <section class="day-group">
         <div class="day-header">
           <span class="day-header__date">${escapeHtml(formatDayHeading(dateIso))}</span>
-          <span class="day-header__total">${escapeHtml(formatMoney(dayTotalCents))}</span>
+          <span class="day-header__total">${escapeHtml(formatSensitiveMoney(dayExpenseCents, masked))}</span>
         </div>
         ${cardsHtml}
       </section>
