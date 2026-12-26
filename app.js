@@ -38,7 +38,11 @@ import {
   renderWallets,
   renderQuickDates,
   renderPopularTags,
+  renderInputBalanceCard,
   renderInputBudgetBar,
+  openQuickBalanceModal,
+  updateQuickBalanceModalTotal,
+  handleSaveQuickBalance,
   enterSplitMode,
   exitSplitMode,
   addSplitPart,
@@ -164,6 +168,12 @@ async function reloadAllData() {
   if (!settings.wallets.includes(state.transferToWallet) || state.transferToWallet === state.selectedWallet) {
     state.transferToWallet = settings.wallets.find((w) => w !== state.selectedWallet) || (settings.wallets[0] || '');
   }
+  const incSources = Array.isArray(settings.incomeSources) && settings.incomeSources.length > 0
+    ? settings.incomeSources
+    : ['Зарплата'];
+  if (!incSources.includes(state.selectedIncomeSource)) {
+    state.selectedIncomeSource = settings.defaultIncomeSource || incSources[0];
+  }
 
   syncLockFlag(Boolean(settings.securityConfig && settings.securityConfig.pinHash));
   applyTheme(settings.theme);
@@ -246,6 +256,43 @@ async function handleAddWallet() {
   renderSettingsModal();
   rerenderDependentViews();
   showToast('Рахунок додано');
+}
+
+async function handleAddIncomeSource() {
+  const input = document.getElementById('newIncomeSourceInput');
+  if (!input) return;
+  const name = input.value.trim();
+  if (!name) return;
+
+  const current = Array.isArray(state.settings.incomeSources) ? state.settings.incomeSources : [];
+  if (current.some((s) => s.toLowerCase() === name.toLowerCase())) {
+    showToast('Таке джерело доходу вже існує.');
+    return;
+  }
+
+  state.settings.incomeSources = current.concat(name);
+  await ExpenseDB.saveSetting('incomeSources', state.settings.incomeSources);
+  input.value = '';
+  renderSettingsModal();
+  renderInputTab();
+  showToast('Джерело доходу додано');
+}
+
+async function handleMoveIncomeSource(idx, direction) {
+  const list = Array.isArray(state.settings.incomeSources) ? state.settings.incomeSources : [];
+  if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) return;
+  const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (targetIdx < 0 || targetIdx >= list.length) return;
+
+  const nextList = list.slice();
+  const tmp = nextList[idx];
+  nextList[idx] = nextList[targetIdx];
+  nextList[targetIdx] = tmp;
+
+  state.settings.incomeSources = nextList;
+  await ExpenseDB.saveSetting('incomeSources', nextList);
+  renderSettingsModal();
+  renderInputTab();
 }
 
 async function handleAddCategory() {
@@ -404,6 +451,7 @@ function bindEvents() {
   // Налаштування
   document.getElementById('settingsBtn').addEventListener('click', async (event) => {
     state.editingWalletIndex = null;
+    state.editingIncomeSourceIndex = null;
     await renderSettingsModal();
     openModal('settingsModal', event.currentTarget);
   });
@@ -588,6 +636,17 @@ function bindEvents() {
     rerenderDependentViews();
   });
 
+  const quickBalanceForm = document.getElementById('quickBalanceForm');
+  if (quickBalanceForm) {
+    quickBalanceForm.addEventListener('input', () => {
+      updateQuickBalanceModalTotal();
+    });
+    quickBalanceForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      await handleSaveQuickBalance(rerenderDependentViews);
+    });
+  }
+
   document.getElementById('addWalletForm').addEventListener('submit', (event) => {
     event.preventDefault();
     handleAddWallet();
@@ -597,6 +656,14 @@ function bindEvents() {
     event.preventDefault();
     handleAddCategory();
   });
+
+  const addIncomeSourceForm = document.getElementById('addIncomeSourceForm');
+  if (addIncomeSourceForm) {
+    addIncomeSourceForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      handleAddIncomeSource();
+    });
+  }
 
   document.getElementById('toggleHapticsBtn').addEventListener('click', async () => {
     state.settings.hapticsEnabled = state.settings.hapticsEnabled === false;
@@ -714,6 +781,26 @@ async function handleDelegatedSubmit(event) {
       return;
     }
 
+    case 'save-income-source-rename': {
+      const idx = Number(form.dataset.index);
+      const input = document.getElementById(`editIncomeSourceInput_${idx}`);
+      const newName = input ? input.value.trim() : '';
+      if (!newName) return;
+      try {
+        const res = await ExpenseDB.renameIncomeSource(idx, newName);
+        if (state.selectedIncomeSource === res.oldName) {
+          state.selectedIncomeSource = res.newName;
+        }
+        state.editingIncomeSourceIndex = null;
+        await reloadAllData();
+        await renderSettingsModal();
+        showToast('Джерело доходу оновлено');
+      } catch (err) {
+        showToast(err && err.message ? err.message : 'Помилка перейменування.');
+      }
+      return;
+    }
+
     case 'rename-category': {
       const id = form.dataset.id;
       const cat = getCategoryById(id);
@@ -807,6 +894,22 @@ async function handleDelegatedAction(event) {
 
     case 'go-to-budget':
       switchTab('budget');
+      return;
+
+    case 'open-balance-modal':
+      openQuickBalanceModal(el);
+      return;
+
+    case 'quick-add-income':
+      setTxType('income');
+      return;
+
+    case 'select-hero-wallet':
+      state.selectedWallet = el.dataset.name;
+      if (state.txType === 'transfer' && state.transferToWallet === state.selectedWallet) {
+        state.transferToWallet = state.settings.wallets.find((w) => w !== state.selectedWallet) || '';
+      }
+      renderInputTab();
       return;
 
     case 'open-budget-from-settings':
@@ -916,6 +1019,7 @@ async function handleDelegatedAction(event) {
     case 'select-wallet':
       state.selectedWallet = el.dataset.name;
       renderWallets();
+      renderInputBalanceCard();
       return;
 
     /* Історія */
@@ -1169,6 +1273,103 @@ async function handleDelegatedAction(event) {
               renderSettingsModal();
               rerenderDependentViews();
               showToast('Рахунок відновлено');
+            }
+          });
+        }
+      });
+      return;
+    }
+
+    /* Налаштування: джерела доходу */
+    case 'open-income-settings':
+      state.editingWalletIndex = null;
+      state.editingIncomeSourceIndex = null;
+      await renderSettingsModal();
+      openModal('settingsModal', el);
+      requestAnimationFrame(() => {
+        const blk = document.getElementById('settingsIncomeBlock');
+        if (blk) blk.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      return;
+
+    case 'set-default-income-source': {
+      const name = el.dataset.name;
+      const list = Array.isArray(state.settings.incomeSources) ? state.settings.incomeSources : [];
+      if (!name || !list.includes(name)) return;
+      state.settings.defaultIncomeSource = name;
+      state.selectedIncomeSource = name;
+      await ExpenseDB.saveSetting('defaultIncomeSource', name);
+      renderSettingsModal();
+      renderInputTab();
+      showToast(`За замовчуванням: ${name}`);
+      return;
+    }
+
+    case 'start-income-source-rename': {
+      const idx = Number(el.dataset.index);
+      state.editingIncomeSourceIndex = idx;
+      await renderSettingsModal();
+      requestAnimationFrame(() => {
+        const inp = document.getElementById(`editIncomeSourceInput_${idx}`);
+        if (inp) {
+          inp.focus();
+          inp.select();
+        }
+      });
+      return;
+    }
+
+    case 'cancel-income-source-rename':
+      state.editingIncomeSourceIndex = null;
+      renderSettingsModal();
+      return;
+
+    case 'move-income-source':
+      await handleMoveIncomeSource(Number(el.dataset.index), el.dataset.dir);
+      return;
+
+    case 'delete-income-source': {
+      const list = Array.isArray(state.settings.incomeSources) ? state.settings.incomeSources : [];
+      if (list.length <= 1) {
+        showToast('Залиште щонайменше одне джерело доходу.');
+        return;
+      }
+      const idx = Number(el.dataset.index);
+      const removed = list[idx];
+      if (!removed) return;
+
+      openConfirmModal({
+        title: `Видалити джерело «${removed}»?`,
+        description: 'Існуючі записи доходів збережуть цю назву в історії.',
+        confirmLabel: 'Видалити',
+        triggerEl: el,
+        onConfirm: async () => {
+          const prevSources = state.settings.incomeSources.slice();
+          const prevDefault = state.settings.defaultIncomeSource;
+          const nextSources = prevSources.filter((_s, i) => i !== idx);
+          const nextDefault = prevDefault === removed ? nextSources[0] : prevDefault;
+
+          state.settings.incomeSources = nextSources;
+          state.settings.defaultIncomeSource = nextDefault;
+          if (state.selectedIncomeSource === removed) {
+            state.selectedIncomeSource = nextDefault;
+          }
+          await ExpenseDB.saveSetting('incomeSources', nextSources);
+          await ExpenseDB.saveSetting('defaultIncomeSource', nextDefault);
+          renderSettingsModal();
+          rerenderDependentViews();
+
+          showToast(`Джерело «${removed}» видалено`, {
+            duration: 5000,
+            actionLabel: 'Повернути',
+            onAction: async () => {
+              state.settings.incomeSources = prevSources;
+              state.settings.defaultIncomeSource = prevDefault;
+              await ExpenseDB.saveSetting('incomeSources', prevSources);
+              await ExpenseDB.saveSetting('defaultIncomeSource', prevDefault);
+              renderSettingsModal();
+              rerenderDependentViews();
+              showToast('Джерело відновлено');
             }
           });
         }

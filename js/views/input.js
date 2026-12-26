@@ -15,6 +15,7 @@ import {
   formatMoney,
   formatSensitiveMoney,
   centsToExpr,
+  signedCentsToExpr,
   formatExpressionDisplay,
   extractTags,
   getPopularTags,
@@ -31,9 +32,10 @@ import {
   state,
   getCategoryById,
   computeFullBudgetOverview,
-  computeWalletBalances
+  computeWalletBalances,
+  computeAdjustedInitialBalances
 } from '../state.js';
-import { showToast } from '../ui.js';
+import { openModal, closeModal, showToast } from '../ui.js';
 import { getCategoryIllustrationSvg, CARD_ARROW_SVG, CARD_CHECK_SVG } from '../illustrations.js';
 
 function createEmptySplitPart() {
@@ -145,6 +147,219 @@ function getCurrentBudgetOverview() {
     state.settings.recurringItems,
     currentMonth
   );
+}
+
+export function renderInputBalanceCard() {
+  const card = document.getElementById('inputBalanceCard');
+  if (!card) return;
+
+  const { balances, totalBalanceCents } = computeWalletBalances(state.expenses, state.settings);
+  const masked = Boolean(state.settings.privacyMask);
+
+  let draftUahCents = 0;
+  if (state.isSplit) {
+    draftUahCents = Math.max(0, getSplitSummary().totalCents);
+  } else {
+    const ev = evaluateExpression(state.expression);
+    draftUahCents = ev.isValid && ev.totalCents > 0
+      ? convertCurrencyToUahCents(ev.totalCents, state.inputCurrency, state.settings.fxRates)
+      : 0;
+  }
+
+  let projectedHtml = '';
+  if (draftUahCents > 0 && state.txType !== 'transfer') {
+    let baseCents = totalBalanceCents;
+    if (state.editingId) {
+      const oldExp = state.expenses.find((e) => e.id === state.editingId);
+      if (oldExp) {
+        if (oldExp.type === 'income') {
+          baseCents -= Math.round(Number(oldExp.amountCents) || 0);
+        } else if (!oldExp.type || oldExp.type === 'expense') {
+          baseCents += Math.round(Number(oldExp.amountCents) || 0);
+        }
+      }
+    }
+    const projectedCents = state.txType === 'income'
+      ? baseCents + draftUahCents
+      : baseCents - draftUahCents;
+    const prefix = state.txType === 'income' ? 'Після доходу' : 'Після витрати';
+    projectedHtml = `<span class="balance-hero__projected">${escapeHtml(`${prefix}: ${formatSensitiveMoney(projectedCents, masked)}`)}</span>`;
+  }
+
+  let walletsHtml = '';
+  const wallets = state.settings.wallets || [];
+  if (state.settings.walletsEnabled && wallets.length > 0) {
+    let pills = wallets
+      .map((w) => {
+        const wBal = balances[w] || 0;
+        const isSelected = w === state.selectedWallet;
+        return `
+          <button
+            type="button"
+            class="balance-wallet-pill ${isSelected ? 'is-selected' : ''}"
+            data-action="select-hero-wallet"
+            data-name="${escapeHtml(w)}"
+            aria-pressed="${isSelected ? 'true' : 'false'}"
+          >
+            <span class="balance-wallet-pill__name">${escapeHtml(w)}</span>
+            <span class="balance-wallet-pill__val">${escapeHtml(formatSensitiveMoney(wBal, masked))}</span>
+          </button>
+        `;
+      })
+      .join('');
+    const activeSum = wallets.reduce((sum, w) => sum + (balances[w] || 0), 0);
+    const otherCents = totalBalanceCents - activeSum;
+    if (otherCents !== 0) {
+      pills += `
+        <span class="balance-wallet-pill balance-wallet-pill--muted">
+          <span class="balance-wallet-pill__name">Інші</span>
+          <span class="balance-wallet-pill__val">${escapeHtml(formatSensitiveMoney(otherCents, masked))}</span>
+        </span>
+      `;
+    }
+    walletsHtml = `<div class="balance-hero__wallets">${pills}</div>`;
+  }
+
+  const hasBalanceSetup = Object.values(state.settings.walletInitialBalances || {}).some((v) => Number(v) !== 0) ||
+    state.expenses.some((e) => e && e.type === 'income');
+  const hintHtml = !hasBalanceSetup
+    ? '<div class="balance-hero__hint">Натисніть «Змінити», щоб вказати поточний залишок грошей</div>'
+    : '';
+
+  card.innerHTML = `
+    <div class="balance-hero__main">
+      <div class="balance-hero__summary">
+        <span class="balance-hero__label">Залишок на балансі</span>
+        <strong class="balance-hero__total ${totalBalanceCents < 0 ? 'is-negative' : ''}" id="inputTotalBalanceValue">${escapeHtml(formatSensitiveMoney(totalBalanceCents, masked))}</strong>
+        ${projectedHtml}
+      </div>
+      <div class="balance-hero__actions">
+        <button type="button" class="btn btn--outline btn--compact balance-hero__btn ${state.txType === 'income' ? 'is-active' : ''}" data-action="quick-add-income">+ Дохід</button>
+        <button type="button" class="btn btn--outline btn--compact balance-hero__btn" id="openBalanceModalBtn" data-action="open-balance-modal">Змінити</button>
+      </div>
+    </div>
+    ${walletsHtml}
+    ${hintHtml}
+  `;
+}
+
+export function openQuickBalanceModal(triggerEl) {
+  const fieldsEl = document.getElementById('quickBalanceFields');
+  const totalRow = document.getElementById('quickBalanceTotalRow');
+  if (!fieldsEl) return;
+
+  const { balances, totalBalanceCents } = computeWalletBalances(state.expenses, state.settings);
+  const wallets = state.settings.wallets || [];
+
+  if (state.settings.walletsEnabled && wallets.length > 0) {
+    fieldsEl.innerHTML = wallets
+      .map((w, idx) => {
+        const bal = balances[w] || 0;
+        const val = bal === 0 ? '' : signedCentsToExpr(bal);
+        return `
+          <div class="balance-modal__field-row">
+            <label class="balance-modal__label" for="quickBalInput_${idx}">${escapeHtml(w)}</label>
+            <input
+              type="number"
+              id="quickBalInput_${idx}"
+              class="text-input quick-bal-input"
+              data-wallet="${escapeHtml(w)}"
+              step="0.01"
+              inputmode="decimal"
+              value="${escapeHtml(val)}"
+              placeholder="0"
+              aria-label="Поточний баланс ${escapeHtml(w)}"
+              ${idx === 0 ? 'data-autofocus' : ''}
+            >
+          </div>
+        `;
+      })
+      .join('');
+    if (totalRow) totalRow.hidden = wallets.length <= 1;
+    updateQuickBalanceModalTotal();
+  } else {
+    const val = totalBalanceCents === 0 ? '' : signedCentsToExpr(totalBalanceCents);
+    fieldsEl.innerHTML = `
+      <div class="balance-modal__field-row">
+        <label class="balance-modal__label" for="quickBalanceSingleInput">Поточний баланс (₴)</label>
+        <input
+          type="number"
+          id="quickBalanceSingleInput"
+          class="text-input quick-bal-single-input"
+          step="0.01"
+          inputmode="decimal"
+          value="${escapeHtml(val)}"
+          placeholder="0"
+          aria-label="Поточний баланс у гривнях"
+          data-autofocus
+        >
+      </div>
+    `;
+    if (totalRow) totalRow.hidden = true;
+  }
+
+  openModal('balanceModal', triggerEl);
+}
+
+export function updateQuickBalanceModalTotal() {
+  const fieldsEl = document.getElementById('quickBalanceFields');
+  const totalValEl = document.getElementById('quickBalanceTotalVal');
+  if (!fieldsEl || !totalValEl) return;
+
+  const inputs = fieldsEl.querySelectorAll('.quick-bal-input[data-wallet]');
+  if (inputs.length === 0) return;
+
+  let sumCents = 0;
+  inputs.forEach((input) => {
+    const raw = input.value.trim().replace(',', '.');
+    if (raw === '') return;
+    const num = Number(raw);
+    if (Number.isFinite(num)) {
+      sumCents += Math.round(num * 100);
+    }
+  });
+  totalValEl.textContent = formatMoney(sumCents);
+}
+
+export async function handleSaveQuickBalance(onSavedCallback) {
+  const fieldsEl = document.getElementById('quickBalanceFields');
+  if (!fieldsEl) return;
+
+  const inputs = fieldsEl.querySelectorAll('.quick-bal-input[data-wallet]');
+  let nextInit = null;
+
+  if (inputs.length > 0) {
+    const walletTargets = {};
+    for (let i = 0; i < inputs.length; i++) {
+      const input = inputs[i];
+      const raw = input.value.trim().replace(',', '.');
+      const val = raw === '' ? 0 : Number(raw);
+      if (!Number.isFinite(val)) {
+        showToast('Вкажіть коректну суму балансу.');
+        return;
+      }
+      walletTargets[input.dataset.wallet] = Math.round(val * 100);
+    }
+    nextInit = computeAdjustedInitialBalances(state.expenses, state.settings, { walletTargets });
+  } else {
+    const singleInput = document.getElementById('quickBalanceSingleInput');
+    if (!singleInput) return;
+    const raw = singleInput.value.trim().replace(',', '.');
+    const val = raw === '' ? 0 : Number(raw);
+    if (!Number.isFinite(val)) {
+      showToast('Вкажіть коректну суму балансу.');
+      return;
+    }
+    nextInit = computeAdjustedInitialBalances(state.expenses, state.settings, {
+      totalTargetCents: Math.round(val * 100)
+    });
+  }
+
+  state.settings.walletInitialBalances = nextInit;
+  await ExpenseDB.saveSetting('walletInitialBalances', nextInit);
+  closeModal('balanceModal');
+  if (typeof onSavedCallback === 'function') onSavedCallback();
+  showToast('Баланс оновлено');
 }
 
 export function renderInputBudgetBar() {
@@ -394,6 +609,7 @@ export function renderInputTab() {
   if (trSection) trSection.hidden = !isTransfer;
   if (walletSection) walletSection.hidden = isTransfer || !state.settings.walletsEnabled;
 
+  renderInputBalanceCard();
   renderInputBudgetBar();
   renderPendingRecurringBanner();
   renderQuickTemplatesBar();
@@ -484,6 +700,7 @@ export function renderSplitPanel() {
     remBar.classList.add('is-error');
     fillBtn.hidden = true;
   }
+  renderInputBalanceCard();
 }
 
 export function renderCategoryAndSubcategory() {
@@ -569,7 +786,18 @@ export function renderCategoryAndSubcategory() {
 function renderIncomeSources() {
   const grid = document.getElementById('incomeSourceGrid');
   if (!grid) return;
-  grid.innerHTML = INCOME_SOURCES.map((src) => {
+  const configured = Array.isArray(state.settings.incomeSources) && state.settings.incomeSources.length > 0
+    ? state.settings.incomeSources
+    : INCOME_SOURCES;
+  const sources = (state.editingId && state.selectedIncomeSource && !configured.includes(state.selectedIncomeSource))
+    ? configured.concat(state.selectedIncomeSource)
+    : configured;
+  if (!sources.includes(state.selectedIncomeSource)) {
+    state.selectedIncomeSource = (state.settings.defaultIncomeSource && sources.includes(state.settings.defaultIncomeSource))
+      ? state.settings.defaultIncomeSource
+      : sources[0];
+  }
+  grid.innerHTML = sources.map((src) => {
     const selected = src === state.selectedIncomeSource;
     return `
       <button
@@ -625,8 +853,6 @@ export function renderWallets() {
 
   const { balances } = computeWalletBalances(state.expenses, state.settings);
   const masked = Boolean(state.settings.privacyMask);
-  const showBal = state.expenses.some((e) => e.type === 'income' || e.type === 'transfer') ||
-    Object.values(state.settings.walletInitialBalances || {}).some((v) => Number(v) !== 0);
 
   grid.innerHTML = wallets
     .map((wallet) => {
@@ -634,13 +860,13 @@ export function renderWallets() {
       return `
         <button
           type="button"
-          class="tile-btn ${showBal ? 'wallet-btn-stacked' : ''} ${selected ? 'is-selected' : ''}"
+          class="tile-btn wallet-btn-stacked ${selected ? 'is-selected' : ''}"
           data-action="select-wallet"
           data-name="${escapeHtml(wallet)}"
           aria-pressed="${selected ? 'true' : 'false'}"
         >
           <span>${escapeHtml(wallet)}</span>
-          ${showBal ? `<span class="wallet-btn__bal">${escapeHtml(formatSensitiveMoney(balances[wallet] || 0, masked))}</span>` : ''}
+          <span class="wallet-btn__bal">${escapeHtml(formatSensitiveMoney(balances[wallet] || 0, masked))}</span>
         </button>
       `;
     })
@@ -816,6 +1042,9 @@ export function resetInputForm() {
   state.splitTarget = 'total';
   state.selectedSubcategory = '';
   state.selectedWallet = state.settings.defaultWallet || (state.settings.wallets[0] || '');
+  state.selectedIncomeSource = state.settings.defaultIncomeSource ||
+    (state.settings.incomeSources && state.settings.incomeSources[0]) ||
+    INCOME_SOURCES[0];
 
   const dateEl = document.getElementById('expenseDate');
   const commentEl = document.getElementById('expenseComment');
@@ -837,7 +1066,11 @@ function populateFormFromExpense(exp, { asCopy = false } = {}) {
     state.isSplit = false;
     state.splitParts = [];
     state.expression = centsToExpr(exp.amountCents);
-    state.selectedIncomeSource = exp.incomeSource || (exp.items[0] && exp.items[0].categoryName) || INCOME_SOURCES[0];
+    state.selectedIncomeSource = exp.incomeSource ||
+      (exp.items[0] && exp.items[0].categoryName) ||
+      state.settings.defaultIncomeSource ||
+      (state.settings.incomeSources && state.settings.incomeSources[0]) ||
+      INCOME_SOURCES[0];
     return;
   }
 
@@ -937,7 +1170,10 @@ export async function handleSaveExpense(onSavedCallback) {
         amountCents: uahCents,
         amount: uahCents / 100,
         wallet,
-        incomeSource: state.selectedIncomeSource || INCOME_SOURCES[0],
+        incomeSource: state.selectedIncomeSource ||
+          state.settings.defaultIncomeSource ||
+          (state.settings.incomeSources && state.settings.incomeSources[0]) ||
+          INCOME_SOURCES[0],
         comment,
         currencyMeta,
         createdAt,

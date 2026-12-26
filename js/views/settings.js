@@ -213,6 +213,102 @@ export async function renderSettingsModal() {
     })
     .join('');
 
+  // Список джерел доходу
+  const incListEl = document.getElementById('settingsIncomeSourcesList');
+  if (incListEl) {
+    const incSources = state.settings.incomeSources || [];
+    const totalInc = incSources.length;
+    incListEl.innerHTML = incSources
+      .map((src, idx) => {
+        const isDefault = src === state.settings.defaultIncomeSource;
+        const isEditing = state.editingIncomeSourceIndex === idx;
+        const isFirst = idx === 0;
+        const isLast = idx === totalInc - 1;
+
+        if (isEditing) {
+          return `
+            <div class="manage-item">
+              <form class="manage-item__row" data-form-action="save-income-source-rename" data-index="${idx}">
+                <input
+                  type="text"
+                  class="text-input"
+                  id="editIncomeSourceInput_${idx}"
+                  value="${escapeHtml(src)}"
+                  maxlength="40"
+                  aria-label="Нова назва джерела доходу"
+                  data-autofocus
+                >
+                <button type="submit" class="btn btn--solid btn--compact">OK</button>
+                <button type="button" class="btn btn--ghost btn--compact" data-action="cancel-income-source-rename" aria-label="Скасувати перейменування">✕</button>
+              </form>
+            </div>
+          `;
+        }
+
+        return `
+          <div class="manage-item">
+            <div class="manage-item__row manage-item__row--compact">
+              <button
+                type="button"
+                class="icon-btn default-wallet-btn ${isDefault ? 'is-default' : ''}"
+                data-action="set-default-income-source"
+                data-name="${escapeHtml(src)}"
+                aria-pressed="${isDefault ? 'true' : 'false'}"
+                aria-label="${isDefault ? `${escapeHtml(src)} — джерело за замовчуванням` : `Зробити ${escapeHtml(src)} джерелом за замовчуванням`}"
+                title="${isDefault ? 'Джерело за замовчуванням' : 'Зробити за замовчуванням'}"
+              >${isDefault ? '★' : '☆'}</button>
+              <button
+                type="button"
+                class="manage-item__title-btn"
+                data-action="start-income-source-rename"
+                data-index="${idx}"
+                title="Перейменувати"
+              >
+                <span>${escapeHtml(src)}</span>
+              </button>
+              <div class="order-btns">
+                <button
+                  type="button"
+                  class="icon-btn order-btn"
+                  data-action="move-income-source"
+                  data-index="${idx}"
+                  data-dir="up"
+                  aria-label="Підняти джерело ${escapeHtml(src)}"
+                  ${isFirst ? 'disabled' : ''}
+                >↑</button>
+                <button
+                  type="button"
+                  class="icon-btn order-btn"
+                  data-action="move-income-source"
+                  data-index="${idx}"
+                  data-dir="down"
+                  aria-label="Опустити джерело ${escapeHtml(src)}"
+                  ${isLast ? 'disabled' : ''}
+                >↓</button>
+              </div>
+              <button
+                type="button"
+                class="icon-btn order-btn"
+                data-action="start-income-source-rename"
+                data-index="${idx}"
+                aria-label="Перейменувати джерело ${escapeHtml(src)}"
+                title="Перейменувати"
+              >✎</button>
+              <button
+                type="button"
+                class="icon-btn order-btn"
+                data-action="delete-income-source"
+                data-index="${idx}"
+                aria-label="Видалити джерело ${escapeHtml(src)}"
+                title="Видалити"
+              >✕</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
   // Безпека та вібровідгук
   const hapticsBtn = document.getElementById('toggleHapticsBtn');
   if (hapticsBtn) {

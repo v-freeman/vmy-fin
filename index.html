@@ -93,6 +93,9 @@
     <main class="app-main">
       <!-- ==================== ВКЛАДКА 1: ВВІД ==================== -->
       <section id="view-input" class="tab-view is-active" aria-label="Ввід операції">
+        <!-- Залишок коштів на балансі -->
+        <section id="inputBalanceCard" class="balance-hero" aria-label="Залишок на балансі"></section>
+
         <!-- Короткий індикатор бюджету -->
         <button type="button" id="inputBudgetBar" class="budget-pill" data-action="go-to-budget" hidden></button>
 
@@ -239,7 +242,10 @@
 
         <!-- Джерело доходу -->
         <section id="incomeSourceSection" class="form-section" hidden aria-label="Джерело доходу">
-          <span class="field-label">Джерело доходу</span>
+          <div class="section-row section-row--center">
+            <span class="field-label">Джерело доходу</span>
+            <button type="button" class="link-btn" data-action="open-income-settings">Налаштувати</button>
+          </div>
           <div id="incomeSourceGrid" class="subcategory-grid"></div>
         </section>
 
@@ -676,6 +682,24 @@
           <div id="settingsCategoriesList" class="manage-list"></div>
         </section>
 
+        <!-- Джерела доходу -->
+        <section class="settings-block" id="settingsIncomeBlock">
+          <h3 class="settings-block__title">Дохід — джерела та категорії</h3>
+          <span class="field-hint">Натисніть ☆ для джерела за замовчуванням або ✎ для перейменування.</span>
+          <form id="addIncomeSourceForm" class="inline-form">
+            <input
+              type="text"
+              id="newIncomeSourceInput"
+              class="text-input"
+              maxlength="40"
+              placeholder="Нове джерело (напр. Премія, Оренда)"
+              aria-label="Назва нового джерела доходу"
+            >
+            <button type="submit" id="addIncomeSourceBtn" class="btn btn--solid">Додати</button>
+          </form>
+          <div id="settingsIncomeSourcesList" class="manage-list"></div>
+        </section>
+
         <!-- Безпека та зручність -->
         <section class="settings-block">
           <h3 class="settings-block__title">Безпека та зручність</h3>
@@ -702,6 +726,29 @@
           </div>
         </section>
       </div>
+    </div>
+  </div>
+
+  <!-- Модальне вікно: Швидке налаштування балансу -->
+  <div id="balanceModal" class="modal modal--confirm" hidden role="dialog" aria-modal="true" aria-labelledby="balanceModalTitle">
+    <div class="modal__backdrop" data-action="close-modal" data-modal="balanceModal"></div>
+    <div class="modal__dialog balance-modal__dialog">
+      <header class="modal__header balance-modal__header">
+        <h2 id="balanceModalTitle" class="modal__title">Залишок на балансі</h2>
+        <button type="button" class="icon-btn" data-action="close-modal" data-modal="balanceModal" aria-label="Закрити вікно балансу">✕</button>
+      </header>
+      <p class="modal__desc">Вкажіть, скільки грошей фактично є зараз. Далі витрати й доходи автоматично змінюватимуть баланс.</p>
+      <form id="quickBalanceForm" class="balance-modal__form">
+        <div id="quickBalanceFields" class="balance-modal__fields"></div>
+        <div id="quickBalanceTotalRow" class="balance-modal__total" hidden>
+          <span>Разом на балансі:</span>
+          <strong id="quickBalanceTotalVal">0 ₴</strong>
+        </div>
+        <div class="modal__actions">
+          <button type="button" class="btn btn--outline" data-action="close-modal" data-modal="balanceModal">Скасувати</button>
+          <button type="submit" class="btn btn--solid">Зберегти</button>
+        </div>
+      </form>
     </div>
   </div>
 

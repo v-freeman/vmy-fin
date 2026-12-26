@@ -18,6 +18,8 @@ export const state = {
     walletsEnabled: true,
     wallets: ['Картка', 'Готівка'],
     defaultWallet: 'Картка',
+    incomeSources: INCOME_SOURCES.slice(),
+    defaultIncomeSource: INCOME_SOURCES[0],
     monthlyBudgetCents: 0,
     lastBackupAt: 0,
     budgetConfig: {
@@ -75,6 +77,7 @@ export const state = {
   pendingImportPayload: null,
   openSettingsCatId: null,
   editingWalletIndex: null,
+  editingIncomeSourceIndex: null,
 
   // Безпека / PWA
   isUnlocked: false,
@@ -465,6 +468,7 @@ export function computeWalletBalances(expenses, settings) {
   const wallets = Array.isArray(settings && settings.wallets) ? settings.wallets : [];
   const initMap = (settings && settings.walletInitialBalances) || {};
   const balances = {};
+  let unassignedBalanceCents = 0;
 
   wallets.forEach((w) => {
     balances[w] = Math.round(Number(initMap[w]) || 0);
@@ -482,20 +486,59 @@ export function computeWalletBalances(expenses, settings) {
 
     if (type === 'income') {
       if (w) balances[w] += amount;
+      else unassignedBalanceCents += amount;
     } else if (type === 'transfer') {
       const toW = exp.toWallet || '';
       if (toW && !Object.prototype.hasOwnProperty.call(balances, toW)) {
         balances[toW] = Math.round(Number(initMap[toW]) || 0);
       }
       if (w) balances[w] -= amount;
+      else unassignedBalanceCents -= amount;
       if (toW) balances[toW] += amount;
+      else unassignedBalanceCents += amount;
     } else {
       if (w) balances[w] -= amount;
+      else unassignedBalanceCents -= amount;
     }
   });
 
-  const totalBalanceCents = Object.values(balances).reduce((sum, v) => sum + v, 0);
-  return { balances, totalBalanceCents };
+  const totalBalanceCents = Object.values(balances).reduce((sum, v) => sum + v, 0) + unassignedBalanceCents;
+  return { balances, totalBalanceCents, unassignedBalanceCents };
+}
+
+/** Коригує початкові баланси рахунків так, щоб поточний залишок дорівнював вказаному */
+export function computeAdjustedInitialBalances(
+  expenses,
+  settings,
+  { walletTargets = null, totalTargetCents = null } = {}
+) {
+  const current = computeWalletBalances(expenses, settings);
+  const nextInit = Object.assign({}, (settings && settings.walletInitialBalances) || {});
+
+  if (walletTargets && typeof walletTargets === 'object') {
+    Object.entries(walletTargets).forEach(([walletName, targetCents]) => {
+      const cleanTarget = Math.round(Number(targetCents) || 0);
+      const oldInit = Math.round(Number(nextInit[walletName]) || 0);
+      const curBal = Math.round(Number(current.balances[walletName]) || 0);
+      const updated = oldInit + (cleanTarget - curBal);
+      if (updated === 0) delete nextInit[walletName];
+      else nextInit[walletName] = updated;
+    });
+  } else if (totalTargetCents !== null && totalTargetCents !== undefined && Number.isFinite(Number(totalTargetCents))) {
+    const wallets = Array.isArray(settings && settings.wallets) && settings.wallets.length > 0
+      ? settings.wallets
+      : ['Картка'];
+    const primaryWallet = wallets.includes(settings && settings.defaultWallet)
+      ? settings.defaultWallet
+      : wallets[0];
+    const cleanTarget = Math.round(Number(totalTargetCents) || 0);
+    const oldInit = Math.round(Number(nextInit[primaryWallet]) || 0);
+    const updated = oldInit + (cleanTarget - current.totalBalanceCents);
+    if (updated === 0) delete nextInit[primaryWallet];
+    else nextInit[primaryWallet] = updated;
+  }
+
+  return nextInit;
 }
 
 /** Обчислює грошовий потік за місяць (доходи, витрати, заощадження) */

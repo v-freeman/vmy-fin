@@ -11,7 +11,8 @@ import {
   getPopularTags,
   toggleTagInText,
   getDaysInMonth,
-  formatSensitiveMoney
+  formatSensitiveMoney,
+  signedCentsToExpr
 } from './utils.js';
 import {
   isExpenseRecord,
@@ -23,6 +24,7 @@ import {
   getEffectiveMonthBudget,
   computeFullBudgetOverview,
   computeWalletBalances,
+  computeAdjustedInitialBalances,
   computeCashflowMetrics,
   computeDailySpendingSeries,
   computeSixMonthTrend,
@@ -539,6 +541,117 @@ const tests = [
     const afterBudget = await ExpenseDB.getSettings();
     assertEqual(afterBudget.monthlyBudgetCents, 900000, 'legacy monthlyBudgetCents синхронізовано');
     assertEqual(budgetCfg.baseCategories.cat_food, 300000, 'ліміт категорії збережено');
+  }],
+
+  // === 8. Quick Balance Card & Adjustment ===
+  ['utils: signedCentsToExpr форматує додатні, від’ємні та дробові суми', () => {
+    assertEqual(signedCentsToExpr(0), '0', 'нуль');
+    assertEqual(signedCentsToExpr(1500000), '15000', 'ціла додатна');
+    assertEqual(signedCentsToExpr(-45000), '-450', 'ціла від’ємна');
+    assertEqual(signedCentsToExpr(-45050), '-450.5', 'від’ємна з десятковими');
+    assertEqual(signedCentsToExpr(1205), '12.05', 'додатна з копійками');
+    assertEqual(signedCentsToExpr(-5), '-0.05', 'мала від’ємна');
+  }],
+  ['state: computeWalletBalances враховує операції без рахунку (walletsEnabled=false)', () => {
+    const settings = {
+      wallets: ['Картка', 'Готівка'],
+      walletInitialBalances: { 'Картка': 100000 }
+    };
+    const ops = [
+      { type: 'income', amountCents: 50000, wallet: '' },
+      { type: 'expense', amountCents: 20000, wallet: '' },
+      { type: 'expense', amountCents: 10000, wallet: 'Картка' }
+    ];
+    const res = computeWalletBalances(ops, settings);
+    assertEqual(Object.prototype.hasOwnProperty.call(res.balances, ''), false, 'немає порожнього ключа в balances');
+    assertEqual(res.balances['Картка'], 90000, 'Картка: 1000-100=900');
+    assertEqual(res.balances['Готівка'], 0, 'Готівка: 0');
+    assertEqual(res.unassignedBalanceCents, 30000, 'нерозподілені: 500-200=300');
+    assertEqual(res.totalBalanceCents, 120000, 'загальний баланс: 900+300=1200');
+  }],
+  ['state: computeAdjustedInitialBalances коригує початкові баланси під фактичний залишок', () => {
+    const settings = {
+      wallets: ['Картка', 'Готівка'],
+      defaultWallet: 'Картка',
+      walletInitialBalances: { 'Картка': 100000, 'Готівка': 20000 }
+    };
+    const ops = [
+      { type: 'income', amountCents: 50000, wallet: 'Картка' },
+      { type: 'expense', amountCents: 15000, wallet: 'Картка' },
+      { type: 'transfer', amountCents: 30000, wallet: 'Картка', toWallet: 'Готівка' }
+    ];
+    // Поточні баланси: Картка = 105000, Готівка = 50000, всього = 155000
+
+    // Коригування кожного рахунку окремо (включаючи від'ємний баланс)
+    const adj1 = computeAdjustedInitialBalances(ops, settings, {
+      walletTargets: { 'Картка': 150000, 'Готівка': -10000 }
+    });
+    const after1 = computeWalletBalances(ops, Object.assign({}, settings, { walletInitialBalances: adj1 }));
+    assertEqual(after1.balances['Картка'], 150000, 'Картка стала 1500 ₴');
+    assertEqual(after1.balances['Готівка'], -10000, 'Готівка стала -100 ₴');
+    assertEqual(after1.totalBalanceCents, 140000, 'разом 1400 ₴');
+
+    // Ідемпотентність: якщо передати поточний баланс, початкові значення не змінюються
+    const idem = computeAdjustedInitialBalances(ops, settings, {
+      walletTargets: { 'Картка': 105000, 'Готівка': 50000 }
+    });
+    assertDeepEqual(idem, settings.walletInitialBalances, 'ідемпотентне збереження');
+
+    // Режим totalTargetCents (walletsEnabled=false)
+    const adjTotal = computeAdjustedInitialBalances(ops, settings, {
+      totalTargetCents: 200000
+    });
+    const afterTotal = computeWalletBalances(ops, Object.assign({}, settings, { walletInitialBalances: adjTotal }));
+    assertEqual(afterTotal.totalBalanceCents, 200000, 'загальний баланс став 2000 ₴');
+  }],
+
+  // === 9. Editable Income Sources ===
+  ['db: джерела доходу (збереження, перейменування з синхронізацією історії, дублікати, бекап)', async () => {
+    await deleteTestDb();
+    await ExpenseDB.init(TEST_DB_NAME);
+
+    const initial = await ExpenseDB.getSettings();
+    assertEqual(initial.incomeSources.length, 5, '5 базових джерел доходу');
+    assertEqual(initial.incomeSources[0], 'Зарплата', 'перше джерело — Зарплата');
+    assertEqual(initial.defaultIncomeSource, 'Зарплата', 'джерело за замовчуванням — Зарплата');
+
+    await ExpenseDB.saveExpense({
+      id: 'inc_sync_1',
+      type: 'income',
+      date: '2026-12-20',
+      amountCents: 250000,
+      wallet: 'Картка',
+      incomeSource: 'Фріланс'
+    });
+    await ExpenseDB.saveSetting('defaultIncomeSource', 'Фріланс');
+
+    const res = await ExpenseDB.renameIncomeSource(1, 'Консалтинг');
+    assertEqual(res.oldName, 'Фріланс', 'oldName');
+    assertEqual(res.newName, 'Консалтинг', 'newName');
+
+    const afterRename = await ExpenseDB.getSettings();
+    assertEqual(afterRename.incomeSources[1], 'Консалтинг', 'список оновлено');
+    assertEqual(afterRename.defaultIncomeSource, 'Консалтинг', 'defaultIncomeSource оновлено');
+
+    const ops = await ExpenseDB.getAllExpenses();
+    const rec = ops.find((e) => e.id === 'inc_sync_1');
+    assertEqual(rec.incomeSource, 'Консалтинг', 'incomeSource синхронізовано');
+    assertEqual(rec.items[0].categoryName, 'Консалтинг', 'items[0].categoryName синхронізовано');
+
+    await assertRejects(() => ExpenseDB.renameIncomeSource(1, 'зарплата'), 'дублікат джерела (case-insensitive)');
+    await assertRejects(() => ExpenseDB.renameIncomeSource(1, '  '), 'порожня назва джерела');
+
+    const customList = ['Зарплата', 'Консалтинг', 'Дивіденди'];
+    await ExpenseDB.saveSetting('incomeSources', customList);
+    await ExpenseDB.saveSetting('defaultIncomeSource', 'Дивіденди');
+    const backup = await ExpenseDB.exportBackup();
+    assertDeepEqual(backup.settings.incomeSources, customList, 'incomeSources у бекапі');
+    assertEqual(backup.settings.defaultIncomeSource, 'Дивіденди', 'defaultIncomeSource у бекапі');
+
+    await ExpenseDB.importBackup(backup, 'replace');
+    const restored = await ExpenseDB.getSettings();
+    assertDeepEqual(restored.incomeSources, customList, 'incomeSources відновлено');
+    assertEqual(restored.defaultIncomeSource, 'Дивіденди', 'defaultIncomeSource відновлено');
   }]
 ];
 

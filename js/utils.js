@@ -138,6 +138,16 @@ export function centsToExpr(cents) {
   return (safe / 100).toFixed(2).replace(/0+$/, '');
 }
 
+/** Перетворює копійки (включно з від'ємними) у числовий рядок */
+export function signedCentsToExpr(cents) {
+  const safe = Math.round(Number(cents) || 0);
+  if (safe === 0) return '0';
+  const sign = safe < 0 ? '-' : '';
+  const abs = Math.abs(safe);
+  if (abs % 100 === 0) return `${sign}${abs / 100}`;
+  return `${sign}${(abs / 100).toFixed(2).replace(/0+$/, '')}`;
+}
+
 /** Відображає вираз із пробілами навколо +, − та × */
 export function formatExpressionDisplay(expr) {
   const raw = String(expr || '0');

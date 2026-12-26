@@ -2,7 +2,7 @@
  * Модуль локального сховища даних на базі IndexedDB (ES-модуль + window.ExpenseDB).
  * DB_VERSION залишається 1 для повної зворотної сумісності з відкритими вкладками та v1-бекапами.
  */
-import { DEFAULT_FX_RATES } from './constants.js';
+import { DEFAULT_FX_RATES, INCOME_SOURCES } from './constants.js';
 
 const DEFAULT_DB_NAME = 'vmy_fin_db';
 const DB_VERSION = 1;
@@ -78,6 +78,8 @@ const DEFAULT_SETTINGS = {
   walletsEnabled: true,
   wallets: ['Картка', 'Готівка'],
   defaultWallet: 'Картка',
+  incomeSources: INCOME_SOURCES.slice(),
+  defaultIncomeSource: INCOME_SOURCES[0],
   monthlyBudgetCents: 0,
   lastBackupAt: 0,
   budgetConfig: createEmptyBudgetConfig(0),
@@ -477,6 +479,21 @@ function sanitizeSettings(raw) {
     ? String(src.defaultWallet).trim()
     : safeWallets[0];
 
+  const rawIncList = Array.isArray(src.incomeSources)
+    ? src.incomeSources.map((s) => String(s || '').trim()).filter(Boolean)
+    : DEFAULT_SETTINGS.incomeSources.slice();
+  const seenInc = new Set();
+  const dedupedInc = rawIncList.filter((s) => {
+    const low = s.toLowerCase();
+    if (seenInc.has(low)) return false;
+    seenInc.add(low);
+    return true;
+  });
+  const safeIncomeSources = dedupedInc.length > 0 ? dedupedInc : DEFAULT_SETTINGS.incomeSources.slice();
+  const defaultIncomeSource = safeIncomeSources.includes(String(src.defaultIncomeSource || '').trim())
+    ? String(src.defaultIncomeSource).trim()
+    : safeIncomeSources[0];
+
   const rawBudget = Number(src.monthlyBudgetCents);
   const legacyBudgetCents = Number.isFinite(rawBudget) && rawBudget >= 0
     ? Math.round(rawBudget)
@@ -496,6 +513,8 @@ function sanitizeSettings(raw) {
     walletsEnabled,
     wallets: safeWallets,
     defaultWallet,
+    incomeSources: safeIncomeSources,
+    defaultIncomeSource,
     monthlyBudgetCents,
     lastBackupAt,
     budgetConfig,
@@ -990,6 +1009,62 @@ export async function renameWallet(walletIndex, rawNewName) {
 }
 
 /**
+ * Перейменовує джерело доходу та синхронізує defaultIncomeSource,
+ * exp.incomeSource і exp.items[0].categoryName в одній транзакції.
+ */
+export async function renameIncomeSource(sourceIndex, rawNewName) {
+  const newName = String(rawNewName || '').trim();
+  if (!newName) {
+    throw new Error('Назва джерела доходу не може бути порожньою.');
+  }
+
+  const settings = await getSettings();
+  if (!Number.isInteger(sourceIndex) || sourceIndex < 0 || sourceIndex >= settings.incomeSources.length) {
+    throw new Error('Джерело доходу не знайдено.');
+  }
+
+  const duplicate = settings.incomeSources.some(
+    (s, i) => i !== sourceIndex && String(s || '').toLowerCase() === newName.toLowerCase()
+  );
+  if (duplicate) {
+    throw new Error('Таке джерело доходу вже існує.');
+  }
+
+  const oldName = settings.incomeSources[sourceIndex];
+  const nextSources = settings.incomeSources.slice();
+  nextSources[sourceIndex] = newName;
+
+  const db = await ensureDb();
+  const tx = db.transaction([STORE_SETTINGS, STORE_EXPENSES], 'readwrite');
+  const setStore = tx.objectStore(STORE_SETTINGS);
+  const expStore = tx.objectStore(STORE_EXPENSES);
+
+  setStore.put({ key: 'incomeSources', value: nextSources });
+  if (settings.defaultIncomeSource === oldName) {
+    setStore.put({ key: 'defaultIncomeSource', value: newName });
+  }
+
+  if (oldName !== newName) {
+    const allExpenses = await requestToPromise(expStore.getAll());
+    const now = Date.now();
+    allExpenses.forEach((exp) => {
+      if (!exp || exp.type !== 'income') return;
+      const itemMatch = Array.isArray(exp.items) && exp.items[0] && exp.items[0].categoryName === oldName;
+      if (exp.incomeSource === oldName || itemMatch) {
+        const nextExp = Object.assign({}, exp, { incomeSource: newName, updatedAt: now });
+        if (Array.isArray(exp.items) && exp.items[0]) {
+          nextExp.items = [Object.assign({}, exp.items[0], { categoryName: newName })];
+        }
+        expStore.put(nextExp);
+      }
+    });
+  }
+
+  await txDone(tx);
+  return { oldName, newName };
+}
+
+/**
  * Формує повну резервну копію JSON.
  * Поле securityConfig НЕ експортується, щоб не розкривати PIN-хеш або біометричний ключ.
  */
@@ -1100,6 +1175,7 @@ const ExpenseDB = {
   saveSetting,
   saveBudgetConfig,
   renameWallet,
+  renameIncomeSource,
   exportBackup,
   importBackup,
   generateId

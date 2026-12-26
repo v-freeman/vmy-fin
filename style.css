@@ -1784,6 +1784,40 @@ a:focus-visible {
   padding: 0;
 }
 
+.manage-item__row.manage-item__row--compact {
+  gap: 4px;
+}
+
+.manage-item__row.manage-item__row--compact .manage-item__title-btn {
+  padding: 0 6px;
+  font-size: 14.5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.manage-item__row.manage-item__row--compact .manage-item__title-btn > span {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manage-item__row.manage-item__row--compact .order-btns {
+  gap: 3px;
+}
+
+.manage-item__row.manage-item__row--compact .icon-btn.default-wallet-btn {
+  min-width: 38px;
+  min-height: 44px;
+}
+
+.manage-item__row.manage-item__row--compact .icon-btn.order-btn {
+  min-width: 34px;
+  min-height: 44px;
+  font-size: 15px;
+}
+
 .sub-manage-row .icon-btn {
   min-width: 44px;
   min-height: 44px;
@@ -2471,6 +2505,188 @@ html[data-locked="true"] .app-shell {
   background-color: var(--accent);
   color: var(--accent-text);
   border-color: var(--accent);
+}
+
+/* ==================== КАРТКА БАЛАНСУ НА ГОЛОВНОМУ ЕКРАНІ ==================== */
+.balance-hero {
+  border: 1px solid var(--cat-border);
+  border-radius: 14px;
+  padding: 10px 12px;
+  background-color: var(--cat-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.balance-hero__main {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.balance-hero__summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.balance-hero__label {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.balance-hero__total {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+
+.balance-hero__total.is-negative {
+  text-decoration: underline dashed;
+  text-underline-offset: 3px;
+}
+
+.balance-hero__projected {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.balance-hero__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.balance-hero__btn {
+  min-height: 36px;
+  padding: 0 10px;
+  font-size: 13px;
+  border-radius: 9px;
+  border-color: var(--border);
+}
+
+.balance-hero__btn.is-active {
+  background-color: var(--mint-accent);
+  color: #ffffff;
+  border-color: var(--mint-accent);
+}
+
+.balance-hero__wallets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.balance-wallet-pill {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background-color: var(--surface);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.balance-wallet-pill__name {
+  color: var(--text-muted);
+}
+
+.balance-wallet-pill__val {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.balance-wallet-pill.is-selected {
+  border-color: var(--mint-accent);
+  background-color: var(--cat-selected-bg);
+  box-shadow: 0 0 0 1px var(--mint-accent);
+}
+
+.balance-wallet-pill.is-selected .balance-wallet-pill__name {
+  color: var(--text);
+}
+
+.balance-wallet-pill--muted {
+  cursor: default;
+  opacity: 0.85;
+}
+
+.balance-hero__hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  border-top: 1px dashed var(--border);
+  padding-top: 6px;
+}
+
+.balance-modal__header {
+  padding: 0 0 10px;
+}
+
+.balance-modal__form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.balance-modal__fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 46dvh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.balance-modal__field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.balance-modal__label {
+  font-size: 15px;
+  font-weight: 600;
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.balance-modal__field-row .text-input {
+  width: 150px;
+  flex-shrink: 0;
+  text-align: right;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.balance-modal__total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (min-width: 520px) {
