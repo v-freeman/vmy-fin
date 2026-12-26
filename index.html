@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="uk" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff" id="metaThemeColor">
+  <meta name="description" content="Мінімалістичний офлайн-додаток для щоденного моніторингу витрат.">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Витрати">
+  <title>Витрати — щоденний облік</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon-192.svg">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Верхня панель -->
+    <header class="app-header">
+      <div class="header-title-wrap">
+        <span class="app-mark" aria-hidden="true">₴</span>
+        <h1 class="app-title">Витрати</h1>
+      </div>
+      <div class="header-actions">
+        <button
+          type="button"
+          id="installBtn"
+          class="icon-btn icon-btn--text"
+          hidden
+          aria-label="Встановити додаток"
+        >
+          Встановити
+        </button>
+        <button
+          type="button"
+          id="themeToggleBtn"
+          class="icon-btn"
+          aria-label="Перемкнути тему"
+          title="Перемкнути тему"
+        >
+          <span id="themeToggleIcon" aria-hidden="true">☾</span>
+        </button>
+        <button
+          type="button"
+          id="settingsBtn"
+          class="icon-btn"
+          aria-label="Налаштування"
+          title="Налаштування"
+        >
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Основна область -->
+    <main class="app-main">
+      <!-- ==================== ВКЛАДКА 1: ВВІД ==================== -->
+      <section id="view-input" class="tab-view is-active" aria-label="Ввід витрати">
+        <!-- Банер режиму редагування -->
+        <div id="editBanner" class="edit-banner" hidden>
+          <span class="edit-banner__text">Редагування запису</span>
+          <button type="button" id="cancelEditBtn" class="btn btn--ghost btn--compact">
+            Скасувати
+          </button>
+        </div>
+
+        <!-- Звичайне поле суми -->
+        <div id="singleAmountBox" class="amount-card">
+          <div class="amount-card__top">
+            <span class="field-label">Сума</span>
+            <button
+              type="button"
+              id="splitToggleBtn"
+              class="btn btn--outline btn--compact split-toggle"
+              aria-pressed="false"
+            >
+              Спліт чека
+            </button>
+          </div>
+          <div class="amount-display" id="amountDisplay" aria-live="polite">
+            <span id="amountExpression" class="amount-expression">0</span>
+            <span class="amount-currency">₴</span>
+          </div>
+          <div id="amountPreview" class="amount-preview" hidden>= 0 ₴</div>
+        </div>
+
+        <!-- Режим "Спліт чека" -->
+        <div id="splitContainer" class="split-panel" hidden>
+          <div class="amount-card__top">
+            <span class="field-label">Спліт чека (2–3 категорії)</span>
+            <button
+              type="button"
+              id="splitExitBtn"
+              class="btn btn--solid btn--compact"
+            >
+              Звичайний ввід
+            </button>
+          </div>
+
+          <button
+            type="button"
+            id="splitTotalTarget"
+            class="split-target is-active"
+            data-action="select-split-target"
+            data-target="total"
+          >
+            <span class="split-target__label">Загальна сума чека</span>
+            <span class="split-target__value" id="splitTotalValue">0 ₴</span>
+            <span class="split-target__preview" id="splitTotalPreview" hidden></span>
+          </button>
+
+          <div id="splitPartsList" class="split-parts-list"></div>
+
+          <button
+            type="button"
+            id="addSplitPartBtn"
+            class="btn btn--outline btn--block"
+          >
+            + Додати 3-тю частину
+          </button>
+
+          <div id="splitRemainderBar" class="split-remainder" aria-live="polite">
+            <span id="splitRemainderText">Залишок: 0 ₴</span>
+            <button
+              type="button"
+              id="fillRemainderBtn"
+              class="btn btn--outline btn--compact"
+              hidden
+            >
+              Вписати залишок
+            </button>
+          </div>
+        </div>
+
+        <!-- Вбудована цифрова клавіатура -->
+        <div class="keypad" id="keypad" role="group" aria-label="Цифрова клавіатура">
+          <button type="button" class="key-btn" data-key="7">7</button>
+          <button type="button" class="key-btn" data-key="8">8</button>
+          <button type="button" class="key-btn" data-key="9">9</button>
+          <button type="button" class="key-btn key-btn--op" data-key="backspace" aria-label="Видалити символ">⌫</button>
+
+          <button type="button" class="key-btn" data-key="4">4</button>
+          <button type="button" class="key-btn" data-key="5">5</button>
+          <button type="button" class="key-btn" data-key="6">6</button>
+          <button type="button" class="key-btn key-btn--op" data-key="+" aria-label="Плюс">+</button>
+
+          <button type="button" class="key-btn" data-key="1">1</button>
+          <button type="button" class="key-btn" data-key="2">2</button>
+          <button type="button" class="key-btn" data-key="3">3</button>
+          <button type="button" class="key-btn key-btn--op" data-key="-" aria-label="Мінус">−</button>
+
+          <button type="button" class="key-btn key-btn--op" data-key="clear" aria-label="Очистити">C</button>
+          <button type="button" class="key-btn" data-key="0">0</button>
+          <button type="button" class="key-btn" data-key="." aria-label="Десяткова крапка">.</button>
+          <button type="button" class="key-btn key-btn--eq" data-key="=" aria-label="Порахувати">=</button>
+        </div>
+
+        <!-- Вибір категорії -->
+        <section class="form-section" aria-label="Категорія">
+          <div class="section-row">
+            <span class="field-label" id="categorySectionLabel">Категорія</span>
+            <span class="field-hint" id="splitActiveHint" hidden></span>
+          </div>
+          <div id="categoryGrid" class="category-grid"></div>
+        </section>
+
+        <!-- Вибір підкатегорії -->
+        <section id="subcategorySection" class="form-section" hidden aria-label="Підкатегорія">
+          <div class="section-row">
+            <span class="field-label">Підкатегорія <span class="muted">(необов'язково)</span></span>
+          </div>
+          <div id="subcategoryGrid" class="subcategory-grid"></div>
+        </section>
+
+        <!-- Рахунок / гаманець -->
+        <section id="walletSection" class="form-section" aria-label="Рахунок або гаманець">
+          <span class="field-label">Рахунок</span>
+          <div id="walletGrid" class="wallet-grid"></div>
+        </section>
+
+        <!-- Дата та коментар -->
+        <section class="form-section form-meta">
+          <label class="field-group">
+            <span class="field-label">Дата</span>
+            <input type="date" id="expenseDate" class="text-input">
+          </label>
+          <label class="field-group">
+            <span class="field-label">Коментар або #тег</span>
+            <input
+              type="text"
+              id="expenseComment"
+              class="text-input"
+              maxlength="120"
+              placeholder="Наприклад: #сільпо"
+              autocomplete="off"
+            >
+          </label>
+        </section>
+
+        <!-- Кнопка збереження -->
+        <div class="save-bar">
+          <button type="button" id="saveExpenseBtn" class="btn btn--solid btn--block btn--save">
+            Зберегти
+          </button>
+        </div>
+      </section>
+
+      <!-- ==================== ВКЛАДКА 2: ІСТОРІЯ ==================== -->
+      <section id="view-history" class="tab-view" hidden aria-label="Історія витрат">
+        <div class="filter-panel">
+          <div class="month-nav">
+            <button type="button" class="icon-btn month-nav__btn" data-action="history-prev-month" aria-label="Попередній місяць">‹</button>
+            <div class="month-nav__picker">
+              <span id="historyMonthLabel" class="month-nav__label">Грудень 2026</span>
+              <input type="month" id="historyMonthInput" class="month-nav__input" aria-label="Вибір місяця для історії">
+            </div>
+            <button type="button" class="icon-btn month-nav__btn" data-action="history-next-month" aria-label="Наступний місяць">›</button>
+            <button type="button" id="historyAllMonthsBtn" class="btn btn--outline btn--compact" aria-pressed="false">Усі</button>
+          </div>
+          <div class="search-row">
+            <input
+              type="search"
+              id="historySearchInput"
+              class="text-input"
+              placeholder="Пошук за категорією, #тегом, рахунком..."
+              autocomplete="off"
+              aria-label="Пошук витрат"
+            >
+          </div>
+        </div>
+
+        <div id="historySummary" class="history-summary" hidden></div>
+        <div id="historyList" class="history-list"></div>
+      </section>
+
+      <!-- ==================== ВКЛАДКА 3: ЗВІТ ==================== -->
+      <section id="view-report" class="tab-view" hidden aria-label="Звіт витрат">
+        <div class="filter-panel">
+          <div class="month-nav">
+            <button type="button" class="icon-btn month-nav__btn" data-action="report-prev-month" aria-label="Попередній місяць">‹</button>
+            <div class="month-nav__picker">
+              <span id="reportMonthLabel" class="month-nav__label">Грудень 2026</span>
+              <input type="month" id="reportMonthInput" class="month-nav__input" aria-label="Вибір місяця для звіту">
+            </div>
+            <button type="button" class="icon-btn month-nav__btn" data-action="report-next-month" aria-label="Наступний місяць">›</button>
+          </div>
+        </div>
+
+        <!-- Підсумкові картки -->
+        <div class="report-cards">
+          <article class="metric-card metric-card--primary">
+            <span class="metric-card__label">Витрати за місяць</span>
+            <strong class="metric-card__value" id="reportTotalValue">0 ₴</strong>
+            <span class="metric-card__meta" id="reportCountMeta">Чеків: 0</span>
+          </article>
+
+          <div class="metric-row">
+            <article class="metric-card">
+              <span class="metric-card__label">Середній чек</span>
+              <strong class="metric-card__value metric-card__value--sm" id="reportAvgValue">0 ₴</strong>
+            </article>
+            <article class="metric-card">
+              <span class="metric-card__label">До минулого місяця</span>
+              <strong class="metric-card__value metric-card__value--sm" id="reportDiffValue">—</strong>
+              <span class="metric-card__meta" id="reportDiffMeta"></span>
+            </article>
+          </div>
+        </div>
+
+        <!-- Розподіл за категоріями -->
+        <section class="form-section" aria-label="Розподіл по категоріях">
+          <div class="section-row">
+            <h2 class="section-title">По категоріях</h2>
+            <span class="field-hint">Натисніть для підкатегорій</span>
+          </div>
+          <div id="reportCategoriesList" class="report-categories"></div>
+        </section>
+
+        <!-- Експорт та резервні копії -->
+        <section class="form-section" aria-label="Експорт та резервна копія">
+          <h2 class="section-title">Дані та копіювання</h2>
+          <div class="export-actions">
+            <button type="button" id="exportCsvBtn" class="btn btn--outline btn--block">
+              Експорт у CSV (Excel / Sheets)
+            </button>
+            <button type="button" id="exportJsonBtn" class="btn btn--outline btn--block">
+              Резервна копія (JSON)
+            </button>
+            <button type="button" id="importJsonBtn" class="btn btn--outline btn--block">
+              Імпорт (JSON)
+            </button>
+            <input type="file" id="importFileInput" accept=".json,application/json" hidden>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <!-- Нижня навігація -->
+    <nav class="bottom-nav" aria-label="Основна навігація">
+      <button type="button" class="nav-btn is-active" data-tab="input" aria-current="page">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19"></line>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+        </svg>
+        <span>Ввід</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="history">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="8" y1="6" x2="21" y2="6"></line>
+          <line x1="8" y1="12" x2="21" y2="12"></line>
+          <line x1="8" y1="18" x2="21" y2="18"></line>
+          <line x1="3" y1="6" x2="3.01" y2="6"></line>
+          <line x1="3" y1="12" x2="3.01" y2="12"></line>
+          <line x1="3" y1="18" x2="3.01" y2="18"></line>
+        </svg>
+        <span>Історія</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="report">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="20" x2="18" y2="10"></line>
+          <line x1="12" y1="20" x2="12" y2="4"></line>
+          <line x1="6" y1="20" x2="6" y2="14"></line>
+        </svg>
+        <span>Звіт</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Модальне вікно: Налаштування -->
+  <div id="settingsModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal__backdrop" data-action="close-modal" data-modal="settingsModal"></div>
+    <div class="modal__dialog modal__dialog--full">
+      <header class="modal__header">
+        <h2 id="settingsModalTitle" class="modal__title">Налаштування</h2>
+        <button type="button" class="icon-btn" data-action="close-modal" data-modal="settingsModal" aria-label="Закрити налаштування">✕</button>
+      </header>
+      <div class="modal__body">
+        <!-- Тема -->
+        <section class="settings-block">
+          <h3 class="settings-block__title">Тема оформлення</h3>
+          <div class="segmented-control" id="themeSegmented">
+            <button type="button" class="seg-btn" data-action="set-theme" data-theme="light">Світла</button>
+            <button type="button" class="seg-btn" data-action="set-theme" data-theme="dark">Темна</button>
+            <button type="button" class="seg-btn" data-action="set-theme" data-theme="system">Системна</button>
+          </div>
+        </section>
+
+        <!-- Рахунки / гаманці -->
+        <section class="settings-block">
+          <div class="settings-block__head">
+            <h3 class="settings-block__title">Рахунки та гаманці</h3>
+            <button
+              type="button"
+              id="toggleWalletsBtn"
+              class="btn btn--outline btn--compact"
+              aria-pressed="true"
+            >
+              Увімкнено
+            </button>
+          </div>
+          <div id="settingsWalletsArea">
+            <div id="settingsWalletsList" class="manage-list"></div>
+            <div class="inline-form">
+              <input
+                type="text"
+                id="newWalletInput"
+                class="text-input"
+                maxlength="40"
+                placeholder="Новий рахунок (напр. Монобанк)"
+                aria-label="Назва нового рахунку"
+              >
+              <button type="button" id="addWalletBtn" class="btn btn--solid">Додати</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Категорії та підкатегорії -->
+        <section class="settings-block">
+          <h3 class="settings-block__title">Категорії та підкатегорії</h3>
+          <div class="inline-form">
+            <input
+              type="text"
+              id="newCategoryInput"
+              class="text-input"
+              maxlength="40"
+              placeholder="Нова категорія"
+              aria-label="Назва нової категорії"
+            >
+            <button type="button" id="addCategoryBtn" class="btn btn--solid">Додати</button>
+          </div>
+          <div id="settingsCategoriesList" class="manage-list"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальне вікно: Підтвердження видалення -->
+  <div id="deleteModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="deleteModalTitle">
+    <div class="modal__backdrop" data-action="close-modal" data-modal="deleteModal"></div>
+    <div class="modal__dialog">
+      <h2 id="deleteModalTitle" class="modal__title">Видалити цей запис?</h2>
+      <p id="deleteModalDesc" class="modal__desc">Дію неможливо скасувати.</p>
+      <div class="modal__actions">
+        <button type="button" class="btn btn--outline" data-action="close-modal" data-modal="deleteModal">Скасувати</button>
+        <button type="button" id="confirmDeleteBtn" class="btn btn--solid">Видалити</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальне вікно: Імпорт JSON -->
+  <div id="importModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
+    <div class="modal__backdrop" data-action="close-modal" data-modal="importModal"></div>
+    <div class="modal__dialog">
+      <h2 id="importModalTitle" class="modal__title">Імпорт резервної копії</h2>
+      <p id="importModalDesc" class="modal__desc"></p>
+      <div class="modal__actions modal__actions--stack">
+        <button type="button" id="importMergeBtn" class="btn btn--solid btn--block">Об'єднати з поточними</button>
+        <button type="button" id="importReplaceBtn" class="btn btn--outline btn--block">Замінити всі дані</button>
+        <button type="button" class="btn btn--ghost btn--block" data-action="close-modal" data-modal="importModal">Скасувати</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast-повідомлення -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="./db.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
