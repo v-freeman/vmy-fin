@@ -1,0 +1,386 @@
+import { evaluateExpression, applyKeypadKey, computeSplitSummary } from './calculator.js';
+import {
+  csvSafeCell,
+  buildCsvContent,
+  extractTags,
+  getPopularTags,
+  toggleTagInText,
+  getDaysInMonth
+} from './utils.js';
+import {
+  matchesHistoryFilter,
+  getMatchingExpenseCents,
+  getFilteredHistoryExpenses,
+  computeMonthComparison,
+  computeBudgetMetrics
+} from './state.js';
+import ExpenseDB from './db.js';
+import {
+  ILLUSTRATION_OPTIONS,
+  resolveCategoryIllustrationKey,
+  getCategoryIllustrationSvg,
+  getIllustrationSvgByKey
+} from './illustrations.js';
+
+const TEST_DB_NAME = 'vmy_fin_test_db';
+
+function assertEqual(actual, expected, message) {
+  if (actual !== expected) {
+    throw new Error(`${message}: очікувалося ${JSON.stringify(expected)}, отримано ${JSON.stringify(actual)}`);
+  }
+}
+
+function assertDeepEqual(actual, expected, message) {
+  const a = JSON.stringify(actual);
+  const b = JSON.stringify(expected);
+  if (a !== b) {
+    throw new Error(`${message}: очікувалося ${b}, отримано ${a}`);
+  }
+}
+
+function assertTrue(condition, message) {
+  if (!condition) {
+    throw new Error(message || 'Умова не виконана');
+  }
+}
+
+async function assertRejects(asyncFn, message) {
+  let threw = false;
+  try {
+    await asyncFn();
+  } catch (_err) {
+    threw = true;
+  }
+  if (!threw) {
+    throw new Error(`${message}: очікувалася помилка, але операція завершилась успішно`);
+  }
+}
+
+function deleteTestDb() {
+  ExpenseDB.close();
+  return new Promise((resolve) => {
+    const req = indexedDB.deleteDatabase(TEST_DB_NAME);
+    req.onsuccess = () => resolve();
+    req.onerror = () => resolve();
+    req.onblocked = () => resolve();
+  });
+}
+
+const tests = [
+  // === 1. Calculator ===
+  ['calculator: точність 0.1+0.2 в копійках', () => {
+    const res = evaluateExpression('0.1+0.2');
+    assertEqual(res.isValid, true, 'isValid');
+    assertEqual(res.totalCents, 30, 'totalCents');
+    assertEqual(res.hasOperator, true, 'hasOperator');
+  }],
+  ['calculator: ланцюжок +/− та кома замість крапки', () => {
+    const res = evaluateExpression('120,50 + 30 - 10.5');
+    assertEqual(res.totalCents, 14000, 'totalCents');
+    assertEqual(res.isValid, true, 'isValid');
+  }],
+  ['calculator: ігнорування хвостового оператора', () => {
+    const res = evaluateExpression('45+55+');
+    assertEqual(res.totalCents, 10000, 'totalCents');
+    assertEqual(res.hasOperator, true, 'hasOperator');
+  }],
+  ['calculator: обмеження клавіатури (2 знаки після крапки та 9 цілих)', () => {
+    assertEqual(applyKeypadKey('12.34', '5'), '12.34', 'не більше 2 знаків після крапки');
+    assertEqual(applyKeypadKey('123456789', '0'), '123456789', 'не більше 9 цілих цифр');
+    assertEqual(applyKeypadKey('10+', '.'), '10+0.', 'авто-нуль перед крапкою після оператора');
+    assertEqual(applyKeypadKey('10+20', '='), '30', 'обчислення =');
+    assertEqual(applyKeypadKey('12.', '+'), '12+', 'прибирає висячу крапку перед +');
+  }],
+  ['calculator: розрахунок залишку спліт-чека', () => {
+    const summary = computeSplitSummary('500', [{ expr: '120+80' }, { expr: '150' }]);
+    assertEqual(summary.totalCents, 50000, 'totalCents');
+    assertEqual(summary.partsSumCents, 35000, 'partsSumCents');
+    assertEqual(summary.remainderCents, 15000, 'remainderCents');
+  }],
+
+  // === 2. Utils: CSV Injection & Tags ===
+  ['utils: захист CSV від формульної ін’єкції та екранування лапок', () => {
+    assertEqual(csvSafeCell('=1+1'), '"\'=1+1"', 'початок з =');
+    assertEqual(csvSafeCell('+10%'), '"\'+10%"', 'початок з +');
+    assertEqual(csvSafeCell('-25 грн'), '"\'-25 грн"', 'початок з -');
+    assertEqual(csvSafeCell('@SUM(A1)'), '"\'@SUM(A1)"', 'початок з @');
+    assertEqual(csvSafeCell('\t=cmd'), '"\'\t=cmd"', 'початок з tab+=');
+    assertEqual(csvSafeCell('Магазин "Сільпо"'), '"Магазин ""Сільпо"""', 'подвійні лапки');
+    assertEqual(csvSafeCell('-10.50', true), '"-10.50"', 'числова клітинка не змінюється');
+  }],
+  ['utils: buildCsvContent додає BOM та екранує коментарі', () => {
+    const csv = buildCsvContent([
+      {
+        id: 'exp_1',
+        date: '2026-12-26',
+        isSplit: false,
+        wallet: 'Картка',
+        comment: '=HYPERLINK("bad")',
+        items: [{ categoryName: 'Інше', subcategory: '', amountCents: 15050 }]
+      }
+    ]);
+    assertTrue(csv.startsWith('\uFEFF'), 'починається з UTF-8 BOM');
+    assertTrue(csv.includes('"\'=HYPERLINK(""bad"")"'), 'формула нейтралізована');
+    assertTrue(csv.includes('"150.50"'), 'сума у форматі 150.50');
+  }],
+  ['utils: extractTags та getPopularTags (case-insensitive)', () => {
+    assertDeepEqual(extractTags('Кава #сільпо та #АТБ!'), ['#сільпо', '#АТБ'], 'витяг тегів');
+    const expenses = [
+      { comment: '#Сільпо продукти #кава' },
+      { comment: '#сільпо хліб' },
+      { comment: '#атб вода' },
+      { comment: '#кава латте #кава' }
+    ];
+    assertDeepEqual(getPopularTags(expenses, 3), ['#Сільпо', '#кава', '#атб'], 'сортування популярності');
+  }],
+  ['utils: toggleTagInText додає, видаляє та дотримується ліміту', () => {
+    assertDeepEqual(
+      toggleTagInText('Обід', '#кава', 120),
+      { text: 'Обід #кава', changed: true, limitReached: false },
+      'додавання'
+    );
+    assertDeepEqual(
+      toggleTagInText('Обід #Кава смачно', '#кава', 120),
+      { text: 'Обід смачно', changed: true, limitReached: false },
+      'видалення'
+    );
+    assertDeepEqual(
+      toggleTagInText('a'.repeat(118), '#кава', 120),
+      { text: 'a'.repeat(118), changed: false, limitReached: true },
+      'ліміт довжини'
+    );
+  }],
+  ['utils: getDaysInMonth враховує високосний рік', () => {
+    assertEqual(getDaysInMonth('2024-02'), 29, 'високосний лютий');
+    assertEqual(getDaysInMonth('2026-02'), 28, 'звичайний лютий');
+    assertEqual(getDaysInMonth('2026-12'), 31, 'грудень');
+  }],
+
+  // === 3. State Selectors & Analytics ===
+  ['state: чесне порівняння поточного місяця (1..todayDay) проти минулого', () => {
+    const expenses = [
+      { date: '2026-12-05', amountCents: 10000 },
+      { date: '2026-12-10', amountCents: 20000 },
+      { date: '2026-11-05', amountCents: 15000 },
+      { date: '2026-11-25', amountCents: 50000 } // не входить у вікно 1..10
+    ];
+    const comp = computeMonthComparison(expenses, '2026-12', '2026-12-10');
+    assertEqual(comp.isCurrentMonth, true, 'isCurrentMonth');
+    assertEqual(comp.compareCurrentCents, 30000, 'поточне вікно 1..10');
+    assertEqual(comp.compareBaseCents, 15000, 'минуле вікно 1..10');
+    assertEqual(comp.dailyAvgCents, 3000, 'середньоденна витрата');
+
+    const past = computeMonthComparison(expenses, '2026-11', '2026-12-10');
+    assertEqual(past.isCurrentMonth, false, 'минулий місяць');
+    assertEqual(past.monthTotalCents, 65000, 'повний листопад');
+    assertEqual(past.elapsedDays, 30, 'днів у листопаді');
+  }],
+  ['state: computeBudgetMetrics (залишок, перевищення, ліміт на день)', () => {
+    assertEqual(computeBudgetMetrics(10000, 0, '2026-12', '2026-12-26'), null, 'без ліміту');
+    const ok = computeBudgetMetrics(100000, 400000, '2026-12', '2026-12-26');
+    assertEqual(ok.remainingCents, 300000, 'залишок');
+    assertEqual(ok.isOver, false, 'не перевищено');
+    assertEqual(ok.daysLeft, 6, '26..31 включно = 6 днів');
+    assertEqual(ok.safeDailyCents, 50000, 'доступно на день');
+
+    const over = computeBudgetMetrics(500000, 400000, '2026-12', '2026-12-26');
+    assertEqual(over.isOver, true, 'перевищено');
+    assertEqual(over.remainingCents, -100000, 'негативний залишок');
+  }],
+  ['state: фільтрація історії та підрахунок позицій спліт-чека', () => {
+    const splitExp = {
+      date: '2026-12-20',
+      wallet: 'Моно',
+      comment: 'Великий чек #сільпо',
+      amountCents: 30000,
+      isSplit: true,
+      items: [
+        { categoryName: 'Продукти', subcategory: 'Супермаркет', amountCents: 18000 },
+        { categoryName: 'Побут', subcategory: 'Для дому', amountCents: 12000 }
+      ]
+    };
+    const catFilter = { type: 'category', categoryName: 'Продукти' };
+    const subFilter = { type: 'subcategory', categoryName: 'Побут', subcategory: 'Для дому' };
+    const walletFilter = { type: 'wallet', wallet: 'Моно' };
+
+    assertEqual(matchesHistoryFilter(splitExp, catFilter), true, 'matches category');
+    assertEqual(getMatchingExpenseCents(splitExp, catFilter), 18000, 'тільки позиція Продукти');
+    assertEqual(getMatchingExpenseCents(splitExp, subFilter), 12000, 'тільки позиція Для дому');
+    assertEqual(getMatchingExpenseCents(splitExp, walletFilter), 30000, 'повний чек для рахунку');
+
+    const filtered = getFilteredHistoryExpenses([splitExp], {
+      historyMonth: '2026-12',
+      historyAllMonths: false,
+      historyFilter: catFilter,
+      historyQuery: '#сільпо'
+    });
+    assertEqual(filtered.length, 1, 'комбінований фільтр');
+  }],
+
+  // === 4. IndexedDB Integration ===
+  ['db: синхронізація перейменування категорії', async () => {
+    await deleteTestDb();
+    await ExpenseDB.init(TEST_DB_NAME);
+    const cats = await ExpenseDB.getCategories();
+    const food = cats.find((c) => c.id === 'cat_food');
+    await ExpenseDB.saveExpense({
+      id: 'e1',
+      date: '2026-12-20',
+      wallet: 'Картка',
+      comment: 'test',
+      items: [{ categoryId: food.id, categoryName: food.name, subcategory: 'Супермаркет', amountCents: 5000 }]
+    });
+    await ExpenseDB.saveCategory({ ...food, name: 'Їжа' });
+    const exps = await ExpenseDB.getAllExpenses();
+    assertEqual(exps[0].items[0].categoryName, 'Їжа', 'categoryName синхронізовано');
+  }],
+  ['db: захист від дубліката назви категорії', async () => {
+    await assertRejects(async () => {
+      await ExpenseDB.saveCategory({ id: 'cat_dup', name: 'побут', subcategories: [] });
+    }, 'дублікат категорії');
+  }],
+  ['db: перейменування підкатегорії + синхронізація + захист від дубліката', async () => {
+    await ExpenseDB.renameSubcategory('cat_food', 0, 'Маркет');
+    const exps = await ExpenseDB.getAllExpenses();
+    assertEqual(exps[0].items[0].subcategory, 'Маркет', 'subcategory синхронізовано');
+
+    await assertRejects(async () => {
+      await ExpenseDB.renameSubcategory('cat_food', 0, 'овочі та фрукти');
+    }, 'дублікат підкатегорії');
+  }],
+  ['db: перейменування рахунку + defaultWallet + синхронізація + захист від дубліката', async () => {
+    await ExpenseDB.renameWallet(0, 'Монобанк');
+    const settings = await ExpenseDB.getSettings();
+    assertEqual(settings.wallets[0], 'Монобанк', 'wallets[0] оновлено');
+    assertEqual(settings.defaultWallet, 'Монобанк', 'defaultWallet оновлено');
+    const exps = await ExpenseDB.getAllExpenses();
+    assertEqual(exps[0].wallet, 'Монобанк', 'wallet у витраті синхронізовано');
+
+    await assertRejects(async () => {
+      await ExpenseDB.renameWallet(0, 'готівка');
+    }, 'дублікат рахунку');
+  }],
+  ['db: зміна порядку категорій reorderCategories', async () => {
+    const before = await ExpenseDB.getCategories();
+    const reversedIds = [before[1].id, before[0].id, ...before.slice(2).map((c) => c.id)];
+    const after = await ExpenseDB.reorderCategories(reversedIds);
+    assertEqual(after[0].id, before[1].id, 'перша категорія помінялася');
+    assertEqual(after[1].id, before[0].id, 'друга категорія помінялася');
+  }],
+  ['db: збереження бюджету, lastBackupAt та export/import backup', async () => {
+    await ExpenseDB.saveSetting('monthlyBudgetCents', 1500000);
+    await ExpenseDB.saveSetting('lastBackupAt', 1766700000000);
+    const backup = await ExpenseDB.exportBackup();
+    assertEqual(backup.settings.monthlyBudgetCents, 1500000, 'бюджет у бекапі');
+    assertEqual(backup.settings.lastBackupAt, 1766700000000, 'lastBackupAt у бекапі');
+
+    // merge зберігає існуючі та додає нові
+    await ExpenseDB.importBackup({
+      expenses: [{
+        id: 'e2',
+        date: '2026-12-21',
+        wallet: 'Готівка',
+        comment: 'merged',
+        items: [{ categoryId: 'cat_other', categoryName: 'Інше', subcategory: '', amountCents: 2500 }]
+      }]
+    }, 'merge');
+    const merged = await ExpenseDB.getAllExpenses();
+    assertEqual(merged.length, 2, 'після merge 2 записи');
+
+    // replace замінює все (сумісність зі старим бекапом без budget/lastBackupAt)
+    await ExpenseDB.importBackup({
+      expenses: [{
+        id: 'e3',
+        date: '2026-12-22',
+        wallet: 'Картка',
+        comment: 'replaced',
+        items: [{ categoryId: 'cat_other', categoryName: 'Інше', subcategory: '', amountCents: 9900 }]
+      }],
+      settings: { theme: 'dark', walletsEnabled: true, wallets: ['Картка'], defaultWallet: 'Картка' }
+    }, 'replace');
+    const replaced = await ExpenseDB.getAllExpenses();
+    const afterSettings = await ExpenseDB.getSettings();
+    assertEqual(replaced.length, 1, 'після replace 1 запис');
+    assertEqual(replaced[0].id, 'e3', 'запис e3');
+    assertEqual(afterSettings.theme, 'dark', 'тема збережена');
+    assertEqual(afterSettings.lastBackupAt, 1766700000000, 'старий lastBackupAt не затерто');
+  }],
+
+  // === 5. Category Illustrations ===
+  ['illustrations: усі 12 ілюстрацій рендеряться без дублювання SVG id', () => {
+    assertEqual(ILLUSTRATION_OPTIONS.length, 12, 'кількість опцій ілюстрацій');
+    ILLUSTRATION_OPTIONS.forEach((opt) => {
+      const svg = getIllustrationSvgByKey(opt.key);
+      assertTrue(svg.includes('<svg') && svg.includes('</svg>'), `валідний SVG для ${opt.key}`);
+      assertTrue(!/\bid="/.test(svg), `без id-атрибутів у ${opt.key}`);
+    });
+  }],
+  ['illustrations: resolveCategoryIllustrationKey (явний icon, id, ключові слова, fallback)', () => {
+    assertEqual(resolveCategoryIllustrationKey({ id: 'cat_food', name: 'Інше' }), 'food', 'за системним id');
+    assertEqual(resolveCategoryIllustrationKey({ id: 'cat_food', name: 'Продукти', icon: 'finance' }), 'finance', 'явний icon має пріоритет');
+    assertEqual(resolveCategoryIllustrationKey({ id: 'custom_1', name: 'Мої фінанси' }), 'finance', 'ключове слово фінанс');
+    assertEqual(resolveCategoryIllustrationKey({ id: 'custom_2', name: 'Книги та освіта' }), 'docs', 'ключове слово книг/освіт');
+    assertEqual(resolveCategoryIllustrationKey({ id: 'custom_3', name: 'Щось незвичне' }), 'other', 'fallback other');
+    assertTrue(getCategoryIllustrationSvg({ name: 'Транспорт' }).includes('<svg'), 'getCategoryIllustrationSvg повертає SVG');
+  }],
+  ['db: збереження та збереження поля icon при перейменуванні категорії', async () => {
+    await deleteTestDb();
+    await ExpenseDB.init(TEST_DB_NAME);
+    const created = await ExpenseDB.saveCategory({
+      id: 'cat_custom_icon',
+      name: 'Фріланс',
+      subcategories: [],
+      icon: 'work'
+    });
+    assertEqual(created.icon, 'work', 'icon збережено при створенні');
+
+    await ExpenseDB.saveCategory({
+      id: 'cat_custom_icon',
+      name: 'Бізнес',
+      subcategories: []
+    });
+    const allCats = await ExpenseDB.getCategories();
+    const updated = allCats.find((c) => c.id === 'cat_custom_icon');
+    assertEqual(updated.name, 'Бізнес', 'назва оновлена');
+    assertEqual(updated.icon, 'work', 'icon збережено при перейменуванні без поля icon');
+  }]
+];
+
+async function runAll() {
+  const summaryEl = document.getElementById('testSummary');
+  const resultsEl = document.getElementById('testResults');
+  let passed = 0;
+  let failed = 0;
+
+  for (const [name, fn] of tests) {
+    const li = document.createElement('li');
+    try {
+      await fn();
+      passed += 1;
+      li.className = 'test-item';
+      li.textContent = `✓ ${name}`;
+    } catch (err) {
+      failed += 1;
+      li.className = 'test-item test-item--fail';
+      const errDiv = document.createElement('div');
+      errDiv.className = 'test-err';
+      errDiv.textContent = err && err.message ? err.message : String(err);
+      li.textContent = `✕ ${name}`;
+      li.appendChild(errDiv);
+    }
+    resultsEl.appendChild(li);
+  }
+
+  await deleteTestDb();
+
+  const status = failed === 0 ? 'passed' : 'failed';
+  summaryEl.dataset.status = status;
+  summaryEl.dataset.passed = String(passed);
+  summaryEl.dataset.failed = String(failed);
+  summaryEl.textContent =
+    failed === 0
+      ? `Усі тести пройдено: ${passed}/${tests.length}`
+      : `Пройдено ${passed}/${tests.length}, помилок: ${failed}`;
+}
+
+runAll();

@@ -4,6 +4,22 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#ffffff" id="metaThemeColor">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('vmy_fin_theme');
+        var resolved = 'light';
+        if (saved === 'dark') {
+          resolved = 'dark';
+        } else if (saved === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+          resolved = 'dark';
+        }
+        document.documentElement.setAttribute('data-theme', resolved);
+        var meta = document.getElementById('metaThemeColor');
+        if (meta) meta.setAttribute('content', resolved === 'dark' ? '#0a0a0a' : '#ffffff');
+      } catch (e) {}
+    })();
+  </script>
   <meta name="description" content="Мінімалістичний офлайн-додаток для щоденного моніторингу витрат.">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -61,6 +77,9 @@
     <main class="app-main">
       <!-- ==================== ВКЛАДКА 1: ВВІД ==================== -->
       <section id="view-input" class="tab-view is-active" aria-label="Ввід витрати">
+        <!-- Короткий індикатор бюджету -->
+        <button type="button" id="inputBudgetBar" class="budget-pill" data-action="go-to-report" hidden></button>
+
         <!-- Банер режиму редагування -->
         <div id="editBanner" class="edit-banner" hidden>
           <span class="edit-banner__text">Редагування запису</span>
@@ -185,12 +204,18 @@
 
         <!-- Дата та коментар -->
         <section class="form-section form-meta">
-          <label class="field-group">
-            <span class="field-label">Дата</span>
+          <div class="field-group">
+            <div class="section-row section-row--center">
+              <label class="field-label" for="expenseDate">Дата</label>
+              <div class="quick-dates" role="group" aria-label="Швидкий вибір дати">
+                <button type="button" id="quickDateTodayBtn" class="quick-chip" data-action="set-quick-date" data-offset="0">Сьогодні</button>
+                <button type="button" id="quickDateYesterdayBtn" class="quick-chip" data-action="set-quick-date" data-offset="-1">Вчора</button>
+              </div>
+            </div>
             <input type="date" id="expenseDate" class="text-input">
-          </label>
-          <label class="field-group">
-            <span class="field-label">Коментар або #тег</span>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="expenseComment">Коментар або #тег</label>
             <input
               type="text"
               id="expenseComment"
@@ -199,7 +224,8 @@
               placeholder="Наприклад: #сільпо"
               autocomplete="off"
             >
-          </label>
+            <div id="popularTagsRow" class="popular-tags" hidden aria-label="Популярні теги"></div>
+          </div>
         </section>
 
         <!-- Кнопка збереження -->
@@ -226,12 +252,21 @@
             <input
               type="search"
               id="historySearchInput"
-              class="text-input"
+              class="text-input search-row__input"
               placeholder="Пошук за категорією, #тегом, рахунком..."
               autocomplete="off"
               aria-label="Пошук витрат"
             >
+            <button
+              type="button"
+              id="historySearchClearBtn"
+              class="search-clear-btn"
+              data-action="clear-history-search"
+              aria-label="Очистити пошук"
+              hidden
+            >✕</button>
           </div>
+          <div id="historyActiveFilter" class="active-filter-bar" hidden></div>
         </div>
 
         <div id="historySummary" class="history-summary" hidden></div>
@@ -270,6 +305,8 @@
               <span class="metric-card__meta" id="reportDiffMeta"></span>
             </article>
           </div>
+
+          <article id="reportBudgetCard" class="metric-card budget-card" hidden></article>
         </div>
 
         <!-- Розподіл за категоріями -->
@@ -281,12 +318,29 @@
           <div id="reportCategoriesList" class="report-categories"></div>
         </section>
 
+        <!-- Розподіл за рахунками -->
+        <section id="reportWalletsSection" class="form-section" aria-label="Розподіл по рахунках" hidden>
+          <div class="section-row">
+            <h2 class="section-title">По рахунках</h2>
+            <span class="field-hint">Натисніть для чеків</span>
+          </div>
+          <div id="reportWalletsList" class="report-categories"></div>
+        </section>
+
         <!-- Експорт та резервні копії -->
         <section class="form-section" aria-label="Експорт та резервна копія">
           <h2 class="section-title">Дані та копіювання</h2>
+          <div id="backupStatusBar" class="backup-status" hidden></div>
+          <div class="csv-scope-wrap">
+            <span class="field-hint">Період для експорту CSV</span>
+            <div class="segmented-control segmented-control--2" id="csvScopeSegmented" role="group" aria-label="Діапазон CSV">
+              <button type="button" class="seg-btn seg-btn--sm is-active" data-action="set-csv-scope" data-scope="month">Обраний місяць</button>
+              <button type="button" class="seg-btn seg-btn--sm" data-action="set-csv-scope" data-scope="all">Весь час</button>
+            </div>
+          </div>
           <div class="export-actions">
             <button type="button" id="exportCsvBtn" class="btn btn--outline btn--block">
-              Експорт у CSV (Excel / Sheets)
+              Експорт у CSV
             </button>
             <button type="button" id="exportJsonBtn" class="btn btn--outline btn--block">
               Резервна копія (JSON)
@@ -350,6 +404,27 @@
           </div>
         </section>
 
+        <!-- Місячний бюджет -->
+        <section class="settings-block">
+          <h3 class="settings-block__title">Місячний бюджет</h3>
+          <form id="budgetForm" class="inline-form">
+            <input
+              type="number"
+              id="monthlyBudgetInput"
+              class="text-input"
+              min="0"
+              max="999999999"
+              step="1"
+              inputmode="numeric"
+              placeholder="Без ліміту (₴)"
+              aria-label="Місячний бюджет у гривнях"
+            >
+            <button type="submit" class="btn btn--solid btn--compact">OK</button>
+            <button type="button" id="clearBudgetBtn" class="btn btn--ghost btn--compact">Скинути</button>
+          </form>
+          <span class="field-hint">Опційний ліміт витрат на місяць для індикатора у «Вводі» та «Звіті».</span>
+        </section>
+
         <!-- Рахунки / гаманці -->
         <section class="settings-block">
           <div class="settings-block__head">
@@ -363,9 +438,10 @@
               Увімкнено
             </button>
           </div>
-          <div id="settingsWalletsArea">
+          <div id="settingsWalletsArea" class="settings-block__body">
+            <span class="field-hint">Натисніть ☆, щоб вибрати рахунок за замовчуванням.</span>
             <div id="settingsWalletsList" class="manage-list"></div>
-            <div class="inline-form">
+            <form id="addWalletForm" class="inline-form">
               <input
                 type="text"
                 id="newWalletInput"
@@ -374,15 +450,15 @@
                 placeholder="Новий рахунок (напр. Монобанк)"
                 aria-label="Назва нового рахунку"
               >
-              <button type="button" id="addWalletBtn" class="btn btn--solid">Додати</button>
-            </div>
+              <button type="submit" id="addWalletBtn" class="btn btn--solid">Додати</button>
+            </form>
           </div>
         </section>
 
         <!-- Категорії та підкатегорії -->
         <section class="settings-block">
           <h3 class="settings-block__title">Категорії та підкатегорії</h3>
-          <div class="inline-form">
+          <form id="addCategoryForm" class="inline-form">
             <input
               type="text"
               id="newCategoryInput"
@@ -391,8 +467,8 @@
               placeholder="Нова категорія"
               aria-label="Назва нової категорії"
             >
-            <button type="button" id="addCategoryBtn" class="btn btn--solid">Додати</button>
-          </div>
+            <button type="submit" id="addCategoryBtn" class="btn btn--solid">Додати</button>
+          </form>
           <div id="settingsCategoriesList" class="manage-list"></div>
         </section>
       </div>
@@ -400,7 +476,7 @@
   </div>
 
   <!-- Модальне вікно: Підтвердження видалення -->
-  <div id="deleteModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="deleteModalTitle">
+  <div id="deleteModal" class="modal modal--confirm" hidden role="dialog" aria-modal="true" aria-labelledby="deleteModalTitle">
     <div class="modal__backdrop" data-action="close-modal" data-modal="deleteModal"></div>
     <div class="modal__dialog">
       <h2 id="deleteModalTitle" class="modal__title">Видалити цей запис?</h2>
@@ -413,7 +489,7 @@
   </div>
 
   <!-- Модальне вікно: Імпорт JSON -->
-  <div id="importModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
+  <div id="importModal" class="modal modal--confirm" hidden role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
     <div class="modal__backdrop" data-action="close-modal" data-modal="importModal"></div>
     <div class="modal__dialog">
       <h2 id="importModalTitle" class="modal__title">Імпорт резервної копії</h2>
@@ -427,9 +503,12 @@
   </div>
 
   <!-- Toast-повідомлення -->
-  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <span id="toastMessage" class="toast__msg"></span>
+    <button type="button" id="toastActionBtn" class="toast__action" hidden></button>
+    <button type="button" id="toastCloseBtn" class="toast__close" aria-label="Закрити сповіщення" hidden>✕</button>
+  </div>
 
-  <script src="./db.js"></script>
-  <script src="./app.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>
