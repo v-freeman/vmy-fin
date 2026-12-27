@@ -10,7 +10,7 @@ import {
   formatMoney,
   debounce
 } from './js/utils.js';
-import { state, getCategoryById } from './js/state.js';
+import { state, getCategoryById, CHART_PALETTE } from './js/state.js';
 import {
   getResolvedTheme,
   applyTheme,
@@ -295,6 +295,34 @@ async function handleMoveIncomeSource(idx, direction) {
   renderInputTab();
 }
 
+async function handleAddCategoryGroup() {
+  const input = document.getElementById('newCategoryGroupInput');
+  if (!input) return;
+  const name = input.value.trim();
+  if (!name) return;
+
+  const groups = Array.isArray(state.settings.categoryGroups) ? state.settings.categoryGroups.slice() : [];
+  if (groups.some((g) => String(g.name || '').toLowerCase() === name.toLowerCase())) {
+    showToast('Така група вже існує.');
+    return;
+  }
+
+  const newGroup = {
+    id: ExpenseDB.generateId('grp'),
+    name: name.slice(0, 40),
+    categoryIds: [],
+    color: CHART_PALETTE[groups.length % CHART_PALETTE.length]
+  };
+  groups.push(newGroup);
+  state.settings.categoryGroups = groups;
+  state.openSettingsGroupId = newGroup.id;
+  await ExpenseDB.saveSetting('categoryGroups', groups);
+  input.value = '';
+  renderSettingsModal();
+  renderReportTab();
+  showToast('Групу створено');
+}
+
 async function handleAddCategory() {
   const input = document.getElementById('newCategoryInput');
   if (!input) return;
@@ -452,6 +480,7 @@ function bindEvents() {
   document.getElementById('settingsBtn').addEventListener('click', async (event) => {
     state.editingWalletIndex = null;
     state.editingIncomeSourceIndex = null;
+    state.openSettingsWalletIcon = null;
     await renderSettingsModal();
     openModal('settingsModal', event.currentTarget);
   });
@@ -665,6 +694,14 @@ function bindEvents() {
     });
   }
 
+  const addCategoryGroupForm = document.getElementById('addCategoryGroupForm');
+  if (addCategoryGroupForm) {
+    addCategoryGroupForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      handleAddCategoryGroup();
+    });
+  }
+
   document.getElementById('toggleHapticsBtn').addEventListener('click', async () => {
     state.settings.hapticsEnabled = state.settings.hapticsEnabled === false;
     await ExpenseDB.saveSetting('hapticsEnabled', state.settings.hapticsEnabled);
@@ -820,6 +857,25 @@ async function handleDelegatedSubmit(event) {
       } catch (err) {
         showToast(err && err.message ? err.message : 'Помилка перейменування.');
       }
+      return;
+    }
+
+    case 'rename-category-group': {
+      const id = form.dataset.id;
+      const input = document.getElementById(`renameGroupInput_${id}`);
+      const newName = input ? input.value.trim() : '';
+      if (!newName) return;
+      const groups = (state.settings.categoryGroups || []).slice();
+      if (groups.some((g) => g.id !== id && String(g.name || '').toLowerCase() === newName.toLowerCase())) {
+        showToast('Група з такою назвою вже існує.');
+        return;
+      }
+      const nextGroups = groups.map((g) => (g.id === id ? Object.assign({}, g, { name: newName.slice(0, 40) }) : g));
+      state.settings.categoryGroups = nextGroups;
+      await ExpenseDB.saveSetting('categoryGroups', nextGroups);
+      renderSettingsModal();
+      renderReportTab();
+      showToast('Групу перейменовано');
       return;
     }
 
@@ -1142,6 +1198,121 @@ async function handleDelegatedAction(event) {
       state.tagReportScope = el.dataset.scope === 'all' ? 'all' : 'month';
       renderReportTab();
       return;
+
+    case 'set-report-mode':
+      state.reportBreakdownMode = el.dataset.mode === 'groups' ? 'groups' : 'categories';
+      renderReportTab();
+      return;
+
+    case 'toggle-report-group': {
+      const gid = el.dataset.id;
+      if (state.openReportGroups.has(gid)) {
+        state.openReportGroups.delete(gid);
+      } else {
+        state.openReportGroups.add(gid);
+      }
+      renderReportTab();
+      return;
+    }
+
+    case 'open-groups-settings':
+      state.editingWalletIndex = null;
+      state.editingIncomeSourceIndex = null;
+      state.openSettingsWalletIcon = null;
+      await renderSettingsModal();
+      openModal('settingsModal', el);
+      requestAnimationFrame(() => {
+        const blk = document.getElementById('settingsGroupsBlock');
+        if (blk) blk.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      return;
+
+    case 'toggle-wallet-icon-picker': {
+      const walletName = el.dataset.name;
+      state.openSettingsWalletIcon = state.openSettingsWalletIcon === walletName ? null : walletName;
+      renderSettingsModal();
+      return;
+    }
+
+    case 'set-wallet-icon': {
+      const walletName = el.dataset.name;
+      const iconKey = el.dataset.icon || '';
+      if (!walletName || !iconKey) return;
+      const nextIcons = Object.assign({}, state.settings.walletIcons || {});
+      nextIcons[walletName] = iconKey;
+      state.settings.walletIcons = nextIcons;
+      await ExpenseDB.saveSetting('walletIcons', nextIcons);
+      renderSettingsModal();
+      rerenderDependentViews();
+      showToast('Іконку картки оновлено');
+      return;
+    }
+
+    case 'toggle-settings-group': {
+      const id = el.dataset.id;
+      state.openSettingsGroupId = state.openSettingsGroupId === id ? null : id;
+      renderSettingsModal();
+      return;
+    }
+
+    case 'toggle-cat-in-group': {
+      const groupId = el.dataset.groupId;
+      const catId = el.dataset.catId;
+      if (!groupId || !catId) return;
+      const groups = (state.settings.categoryGroups || []).map((g) => Object.assign({}, g, {
+        categoryIds: Array.isArray(g.categoryIds) ? g.categoryIds.slice() : []
+      }));
+      const target = groups.find((g) => g.id === groupId);
+      if (!target) return;
+      const alreadyIn = target.categoryIds.includes(catId);
+      // Гарантуємо, що категорія належить лише одній групі (без подвійного підрахунку)
+      groups.forEach((g) => {
+        g.categoryIds = g.categoryIds.filter((cid) => cid !== catId);
+      });
+      if (!alreadyIn) {
+        target.categoryIds.push(catId);
+      }
+      state.settings.categoryGroups = groups;
+      await ExpenseDB.saveSetting('categoryGroups', groups);
+      renderSettingsModal();
+      renderReportTab();
+      return;
+    }
+
+    case 'delete-category-group': {
+      const id = el.dataset.id;
+      const groups = state.settings.categoryGroups || [];
+      const target = groups.find((g) => g.id === id);
+      if (!target) return;
+      openConfirmModal({
+        title: `Видалити групу «${target.name}»?`,
+        description: 'Категорії залишаться в додатку, зміниться лише групування на діаграмах.',
+        confirmLabel: 'Видалити',
+        triggerEl: el,
+        onConfirm: async () => {
+          const prevGroups = groups.slice();
+          const nextGroups = prevGroups.filter((g) => g.id !== id);
+          state.settings.categoryGroups = nextGroups;
+          if (state.openSettingsGroupId === id) state.openSettingsGroupId = null;
+          state.openReportGroups.delete(id);
+          await ExpenseDB.saveSetting('categoryGroups', nextGroups);
+          renderSettingsModal();
+          renderReportTab();
+          showToast(`Групу «${target.name}» видалено`, {
+            duration: 5000,
+            actionLabel: 'Повернути',
+            onAction: async () => {
+              state.settings.categoryGroups = prevGroups;
+              await ExpenseDB.saveSetting('categoryGroups', prevGroups);
+              renderSettingsModal();
+              renderReportTab();
+              showToast('Групу відновлено');
+            }
+          });
+        }
+      });
+      return;
+    }
 
     case 'set-csv-scope':
       state.csvExportScope = el.dataset.scope === 'all' ? 'all' : 'month';

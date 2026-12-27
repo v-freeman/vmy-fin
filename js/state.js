@@ -28,6 +28,8 @@ export const state = {
       monthlyOverrides: {}
     },
     walletInitialBalances: {},
+    walletIcons: {},
+    categoryGroups: [],
     quickTemplates: [],
     recurringItems: [],
     fxRates: { USD: DEFAULT_FX_RATES.USD, EUR: DEFAULT_FX_RATES.EUR },
@@ -67,7 +69,9 @@ export const state = {
 
   // Звіт
   reportMonth: getLocalMonthISO(),
+  reportBreakdownMode: 'categories', // 'categories' | 'groups'
   openReportCategories: new Set(),
+  openReportGroups: new Set(),
   trendCategoryFilter: '',
   tagReportScope: 'month', // 'month' | 'all'
   csvExportScope: 'month', // 'month' | 'all'
@@ -76,6 +80,8 @@ export const state = {
   // Модальні вікна / налаштування
   pendingImportPayload: null,
   openSettingsCatId: null,
+  openSettingsGroupId: null,
+  openSettingsWalletIcon: null,
   editingWalletIndex: null,
   editingIncomeSourceIndex: null,
 
@@ -654,4 +660,93 @@ export function computeTagAnalytics(expenses, monthIsoOrNull = null) {
   });
 
   return Array.from(map.values()).sort((a, b) => b.totalCents - a.totalCents);
+}
+
+/** Збалансована монохромно-м'ятна палітра для сегментів кільцевої діаграми */
+export const CHART_PALETTE = [
+  '#26a665',
+  '#1f2933',
+  '#52b788',
+  '#64748b',
+  '#157347',
+  '#94a3b8',
+  '#34d399',
+  '#334155'
+];
+
+/**
+ * Групує витрати місяця по окремих категоріях або по користувацьких групах.
+ * Кожна категорія входить не більше ніж в одну групу (без подвійного підрахунку).
+ */
+export function computeGroupedCategoryBreakdown(monthExpenses, categories, categoryGroups) {
+  const cats = Array.isArray(categories) ? categories : [];
+  const nameToId = new Map(cats.map((c) => [c.name, c.id]));
+  const catMap = new Map();
+
+  (Array.isArray(monthExpenses) ? monthExpenses : []).forEach((exp) => {
+    if (!isExpenseRecord(exp)) return;
+    (exp.items || []).forEach((item) => {
+      const catName = item.categoryName || 'Інше';
+      const resolvedId = cats.some((c) => c.id === item.categoryId)
+        ? item.categoryId
+        : (nameToId.get(catName) || item.categoryId || 'cat_other');
+      const key = catName;
+      if (!catMap.has(key)) {
+        catMap.set(key, {
+          id: resolvedId,
+          name: catName,
+          totalCents: 0,
+          subcategories: new Map()
+        });
+      }
+      const entry = catMap.get(key);
+      entry.totalCents += Math.round(Number(item.amountCents) || 0);
+      const subKey = item.subcategory || '';
+      entry.subcategories.set(subKey, (entry.subcategories.get(subKey) || 0) + Math.round(Number(item.amountCents) || 0));
+    });
+  });
+
+  const sortedCats = Array.from(catMap.values()).sort((a, b) => b.totalCents - a.totalCents);
+  const groups = Array.isArray(categoryGroups) ? categoryGroups : [];
+
+  const catIdToGroup = new Map();
+  groups.forEach((g, idx) => {
+    if (!g || !g.name) return;
+    const color = g.color || CHART_PALETTE[idx % CHART_PALETTE.length];
+    (Array.isArray(g.categoryIds) ? g.categoryIds : []).forEach((cid) => {
+      if (cid && !catIdToGroup.has(cid)) {
+        catIdToGroup.set(cid, { id: g.id, name: g.name, color });
+      }
+    });
+  });
+
+  const groupMap = new Map();
+  sortedCats.forEach((cat) => {
+    const grp = catIdToGroup.get(cat.id) || {
+      id: '__ungrouped__',
+      name: 'Без групи',
+      color: '#9ca3af'
+    };
+    if (!groupMap.has(grp.id)) {
+      groupMap.set(grp.id, {
+        id: grp.id,
+        name: grp.name,
+        color: grp.color,
+        isUngrouped: grp.id === '__ungrouped__',
+        totalCents: 0,
+        categories: []
+      });
+    }
+    const gEntry = groupMap.get(grp.id);
+    gEntry.totalCents += cat.totalCents;
+    gEntry.categories.push(cat);
+  });
+
+  const sortedGroups = Array.from(groupMap.values())
+    .sort((a, b) => b.totalCents - a.totalCents)
+    .map((g, idx) => Object.assign({}, g, {
+      color: g.isUngrouped ? '#9ca3af' : (g.color || CHART_PALETTE[idx % CHART_PALETTE.length])
+    }));
+
+  return { sortedCats, sortedGroups };
 }

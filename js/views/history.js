@@ -11,6 +11,7 @@ import {
   getFilteredHistoryExpenses,
   getMatchingExpenseCents
 } from '../state.js';
+import { getWalletIconSvg } from '../illustrations.js';
 
 function getActiveFilterLabel(filter) {
   if (!filter) return '';
@@ -101,7 +102,10 @@ function renderExpenseCardHtml(exp) {
   const badges = [];
   if (isIncome) badges.push('<span class="badge badge--income">Дохід</span>');
   if (isTransfer) badges.push('<span class="badge badge--transfer">Переказ</span>');
-  if (!isTransfer && exp.wallet) badges.push(`<span class="badge">${escapeHtml(exp.wallet)}</span>`);
+  if (!isTransfer && exp.wallet) {
+    const wIcon = getWalletIconSvg(exp.wallet, state.settings.walletIcons);
+    badges.push(`<span class="badge badge--wallet"><span class="inline-wallet-icon" aria-hidden="true">${wIcon}</span>${escapeHtml(exp.wallet)}</span>`);
+  }
   if (isSplit) badges.push('<span class="badge badge--strong">Спліт</span>');
   if (exp.currencyMeta && exp.currencyMeta.code) {
     const sym = exp.currencyMeta.code === 'USD' ? '$' : '€';

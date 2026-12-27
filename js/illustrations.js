@@ -405,3 +405,128 @@ export function getIllustrationSvgByKey(key) {
 export function getCategoryIllustrationSvg(category) {
   return getIllustrationSvgByKey(resolveCategoryIllustrationKey(category));
 }
+
+/* ==================== МІНІМАЛІСТИЧНІ ІКОНКИ ДЛЯ РАХУНКІВ / КАРТОК ==================== */
+
+function wrapWalletIcon(inner) {
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${inner}</svg>`;
+}
+
+/** 12 вбудованих мінімалістичних SVG-іконок для рахунків та банківських карток */
+export const WALLET_ICONS = {
+  card: wrapWalletIcon(
+    '<rect x="2" y="5" width="20" height="14" rx="2.5"></rect>' +
+    '<line x1="2" y1="10" x2="22" y2="10"></line>' +
+    '<line x1="6" y1="15" x2="10" y2="15"></line>'
+  ),
+  cash: wrapWalletIcon(
+    '<rect x="2" y="6" width="20" height="12" rx="2"></rect>' +
+    '<circle cx="12" cy="12" r="2.8"></circle>' +
+    '<path d="M6 12h.01M18 12h.01"></path>'
+  ),
+  wallet: wrapWalletIcon(
+    '<path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"></path>' +
+    '<path d="M3 5v14a2 2 0 0 0 2 2h16v-5"></path>' +
+    '<path d="M18 12a2 2 0 0 0 0 4h4v-4Z"></path>'
+  ),
+  bank: wrapWalletIcon(
+    '<path d="M3 10h18"></path>' +
+    '<path d="M12 3L3 8v2h18V8l-9-5z"></path>' +
+    '<path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8"></path>' +
+    '<path d="M3 20h18"></path>'
+  ),
+  piggy: wrapWalletIcon(
+    '<path d="M19 11a7 7 0 0 0-7-7c-3.8 0-7 2.8-7 6.5V14l-1.5 2v1h2.2l1.3 2h2l1-2h4l1 2h2l1.2-2.2A6.5 6.5 0 0 0 19 11z"></path>' +
+    '<path d="M19 10h2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-2"></path>' +
+    '<circle cx="14.5" cy="9.5" r="0.8" fill="currentColor" stroke="none"></circle>'
+  ),
+  safe: wrapWalletIcon(
+    '<rect x="3" y="4" width="18" height="16" rx="2"></rect>' +
+    '<circle cx="12" cy="12" r="4"></circle>' +
+    '<path d="M12 8v1.5M12 14.5V16M8 12h1.5M14.5 12H16"></path>' +
+    '<path d="M6 20v1M18 20v1"></path>'
+  ),
+  nfc: wrapWalletIcon(
+    '<rect x="5" y="2.5" width="14" height="19" rx="2.5"></rect>' +
+    '<path d="M10 9.5a4 4 0 0 1 0 5"></path>' +
+    '<path d="M13 7.5a7 7 0 0 1 0 9"></path>' +
+    '<line x1="11" y1="18.5" x2="13" y2="18.5"></line>'
+  ),
+  crypto: wrapWalletIcon(
+    '<circle cx="12" cy="12" r="9"></circle>' +
+    '<path d="M9.5 8h4a2 2 0 0 1 0 4h-4m0 0h4.5a2 2 0 0 1 0 4h-4.5m0-8v8"></path>' +
+    '<path d="M11 6v2M11 16v2M13.5 6v2M13.5 16v2"></path>'
+  ),
+  briefcase: wrapWalletIcon(
+    '<rect x="2.5" y="7" width="19" height="13" rx="2"></rect>' +
+    '<path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>' +
+    '<path d="M2.5 12.5h19"></path>'
+  ),
+  globe: wrapWalletIcon(
+    '<circle cx="12" cy="12" r="9"></circle>' +
+    '<ellipse cx="12" cy="12" rx="4" ry="9"></ellipse>' +
+    '<path d="M3 12h18"></path>'
+  ),
+  gift: wrapWalletIcon(
+    '<rect x="3" y="9" width="18" height="12" rx="1.5"></rect>' +
+    '<path d="M12 9v12"></path>' +
+    '<path d="M3 13h18"></path>' +
+    '<path d="M12 9H8.5a2.5 2.5 0 1 1 0-5C11 4 12 9 12 9z"></path>' +
+    '<path d="M12 9h3.5a2.5 2.5 0 1 0 0-5C13 4 12 9 12 9z"></path>'
+  ),
+  star: wrapWalletIcon(
+    '<polygon points="12 2.5 15 9 22 9.8 16.8 14.5 18.2 21.5 12 18 5.8 21.5 7.2 14.5 2 9.8 9 9 12 2.5"></polygon>'
+  )
+};
+
+export const WALLET_ICON_OPTIONS = [
+  { key: 'card', label: 'Картка' },
+  { key: 'cash', label: 'Готівка' },
+  { key: 'wallet', label: 'Гаманець' },
+  { key: 'bank', label: 'Банк' },
+  { key: 'piggy', label: 'Скарбничка' },
+  { key: 'safe', label: 'Сейф' },
+  { key: 'nfc', label: 'Телефон / NFC' },
+  { key: 'crypto', label: 'Крипто' },
+  { key: 'briefcase', label: 'Бізнес / ФОП' },
+  { key: 'globe', label: 'Валютний' },
+  { key: 'gift', label: 'Бонуси' },
+  { key: 'star', label: 'Основний' }
+];
+
+const WALLET_KEYWORD_MAP = [
+  { key: 'cash', re: /готівк|налич|кеш|cash/i },
+  { key: 'safe', re: /сейф|депозит|резерв|safe|vault/i },
+  { key: 'piggy', re: /скарб|банка|накоп|копил|jar|piggy/i },
+  { key: 'crypto', re: /крипт|btc|usdt|eth|crypto|coin/i },
+  { key: 'briefcase', re: /фоп|бізнес|робот|business|work/i },
+  { key: 'globe', re: /usd|eur|дол|євро|валют|revolut|wise/i },
+  { key: 'nfc', re: /nfc|apple|google|gpay|pay|телефон/i },
+  { key: 'gift', re: /бонус|кешбек|подарун|сертиф|gift/i },
+  { key: 'bank', re: /моно|приват|банк|abank|пумб|sens|raif|ощад|bank|mono/i },
+  { key: 'wallet', re: /гаман|wallet|портмон/i }
+];
+
+export function resolveWalletIconKey(walletName, walletIconsMap = null) {
+  const name = String(walletName || '');
+  const explicit = walletIconsMap && typeof walletIconsMap === 'object' ? walletIconsMap[name] : '';
+  if (explicit && Object.prototype.hasOwnProperty.call(WALLET_ICONS, explicit)) {
+    return explicit;
+  }
+  for (let i = 0; i < WALLET_KEYWORD_MAP.length; i++) {
+    if (WALLET_KEYWORD_MAP[i].re.test(name)) {
+      return WALLET_KEYWORD_MAP[i].key;
+    }
+  }
+  return 'card';
+}
+
+export function getWalletIconSvgByKey(key) {
+  return Object.prototype.hasOwnProperty.call(WALLET_ICONS, key)
+    ? WALLET_ICONS[key]
+    : WALLET_ICONS.card;
+}
+
+export function getWalletIconSvg(walletName, walletIconsMap = null) {
+  return getWalletIconSvgByKey(resolveWalletIconKey(walletName, walletIconsMap));
+}

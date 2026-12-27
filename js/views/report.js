@@ -12,14 +12,17 @@ import {
 import {
   state,
   isExpenseRecord,
+  CHART_PALETTE,
   computeMonthComparison,
   computeFullBudgetOverview,
   computeWalletBalances,
   computeCashflowMetrics,
   computeDailySpendingSeries,
   computeSixMonthTrend,
-  computeTagAnalytics
+  computeTagAnalytics,
+  computeGroupedCategoryBreakdown
 } from '../state.js';
+import { getWalletIconSvg } from '../illustrations.js';
 import { openModal, closeModal, showToast } from '../ui.js';
 
 function renderCashflowCard(masked) {
@@ -340,6 +343,7 @@ function renderWalletsReport(monthExpenses, monthTotalCents, masked) {
   listEl.innerHTML = rows
     .map((w) => {
       const label = w.name || 'Без рахунку';
+      const wIcon = w.name ? getWalletIconSvg(w.name, state.settings.walletIcons) : '';
       const pct = monthTotalCents > 0 ? (w.spentCents / monthTotalCents) * 100 : 0;
       return `
         <div class="cat-report-card">
@@ -352,7 +356,10 @@ function renderWalletsReport(monthExpenses, monthTotalCents, masked) {
             data-source-month="${escapeHtml(state.reportMonth)}"
           >
             <span class="cat-report-head">
-              <span class="cat-report-name">${escapeHtml(label)}</span>
+              <span class="cat-report-name cat-report-name--icon">
+                ${wIcon ? `<span class="inline-wallet-icon" aria-hidden="true">${wIcon}</span>` : ''}
+                <span>${escapeHtml(label)}</span>
+              </span>
               <span class="cat-report-stats">
                 ${escapeHtml(formatSensitiveMoney(w.spentCents, masked))}<span class="cat-report-pct">${pct.toFixed(1)}%</span>
               </span>
@@ -423,6 +430,74 @@ function renderCsvScopeControls() {
   }
 }
 
+function renderDonutChart(segments, totalCents, masked, mode) {
+  const card = document.getElementById('reportDonutCard');
+  if (!card) return;
+
+  if (!Array.isArray(segments) || segments.length === 0 || totalCents <= 0) {
+    card.hidden = true;
+    card.innerHTML = '';
+    return;
+  }
+
+  card.hidden = false;
+  const r = 74;
+  const cx = 110;
+  const cy = 110;
+  const circ = 2 * Math.PI * r;
+  const gap = segments.length > 1 ? 3 : 0;
+  let offset = 0;
+
+  const arcsSvg = segments
+    .map((seg) => {
+      const rawLen = (seg.totalCents / totalCents) * circ;
+      const drawLen = Math.max(2, rawLen - gap);
+      const dashOffset = -offset;
+      offset += rawLen;
+      const action = mode === 'groups' ? 'toggle-report-group' : 'toggle-report-cat';
+      const dataAttr = mode === 'groups'
+        ? `data-id="${escapeHtml(seg.id)}"`
+        : `data-name="${escapeHtml(seg.name)}"`;
+      const pct = ((seg.totalCents / totalCents) * 100).toFixed(1);
+      return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${escapeHtml(seg.color)}" stroke-width="26" stroke-dasharray="${drawLen.toFixed(2)} ${(circ - drawLen).toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}" class="donut-seg" data-action="${action}" ${dataAttr}><title>${escapeHtml(seg.name)}: ${pct}%</title></circle>`;
+    })
+    .join('');
+
+  const legendHtml = segments
+    .map((seg) => {
+      const pct = ((seg.totalCents / totalCents) * 100).toFixed(0);
+      const action = mode === 'groups' ? 'toggle-report-group' : 'toggle-report-cat';
+      const dataAttr = mode === 'groups'
+        ? `data-id="${escapeHtml(seg.id)}"`
+        : `data-name="${escapeHtml(seg.name)}"`;
+      return `
+        <button type="button" class="donut-legend__item" data-action="${action}" ${dataAttr}>
+          <span class="donut-dot" style="background-color:${escapeHtml(seg.color)}" aria-hidden="true"></span>
+          <span class="donut-legend__name">${escapeHtml(seg.name)}</span>
+          <span class="donut-legend__pct">${pct}%</span>
+        </button>
+      `;
+    })
+    .join('');
+
+  const centerSub = mode === 'groups' ? 'по групах' : 'усього витрат';
+  card.innerHTML = `
+    <div class="donut-layout">
+      <div class="donut-svg-wrap">
+        <svg viewBox="0 0 220 220" class="donut-svg" role="img" aria-label="Кільцева діаграма витрат">
+          <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--bar-bg)" stroke-width="26"></circle>
+          <g transform="rotate(-90 ${cx} ${cy})">${arcsSvg}</g>
+        </svg>
+        <div class="donut-center">
+          <span class="donut-center__label">${escapeHtml(centerSub)}</span>
+          <strong class="donut-center__val">${escapeHtml(formatSensitiveMoney(totalCents, masked))}</strong>
+        </div>
+      </div>
+      <div class="donut-legend">${legendHtml}</div>
+    </div>
+  `;
+}
+
 export function renderReportTab() {
   document.getElementById('reportMonthInput').value = state.reportMonth;
   document.getElementById('reportMonthLabel').textContent = formatMonthLabel(state.reportMonth);
@@ -480,31 +555,102 @@ export function renderReportTab() {
   renderBackupStatusBar();
   renderCsvScopeControls();
 
-  // Агрегація по категоріях та підкатегоріях
-  const catMap = new Map();
-  monthExpenses.forEach((exp) => {
-    (exp.items || []).forEach((item) => {
-      const key = item.categoryName || 'Інше';
-      if (!catMap.has(key)) {
-        catMap.set(key, { id: item.categoryId, name: key, totalCents: 0, subcategories: new Map() });
-      }
-      const entry = catMap.get(key);
-      entry.totalCents += item.amountCents;
-
-      const subKey = item.subcategory || '';
-      entry.subcategories.set(subKey, (entry.subcategories.get(subKey) || 0) + item.amountCents);
-    });
+  // Режим діаграми та списку: Категорії / Групи
+  const mode = state.reportBreakdownMode === 'groups' ? 'groups' : 'categories';
+  const titleEl = document.getElementById('reportBreakdownTitle');
+  if (titleEl) {
+    titleEl.textContent = mode === 'groups' ? 'По групах' : 'По категоріях';
+  }
+  document.querySelectorAll('#reportBreakdownSegmented .seg-btn').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.mode === mode);
   });
 
+  const { sortedCats, sortedGroups } = computeGroupedCategoryBreakdown(
+    monthExpenses,
+    state.categories,
+    state.settings.categoryGroups
+  );
+
   const catListEl = document.getElementById('reportCategoriesList');
-  const sortedCats = Array.from(catMap.values()).sort((a, b) => b.totalCents - a.totalCents);
 
   if (sortedCats.length === 0) {
+    renderDonutChart([], 0, masked, mode);
     catListEl.innerHTML = '<div class="empty-state">За вибраний місяць ще немає витрат для звіту.</div>';
     return;
   }
 
-  catListEl.innerHTML = sortedCats
+  if (mode === 'groups') {
+    renderDonutChart(sortedGroups, comp.monthTotalCents, masked, 'groups');
+    const hasConfiguredGroups = (state.settings.categoryGroups || []).length > 0;
+    const hintBanner = !hasConfiguredGroups
+      ? `<div class="group-empty-hint">Ще немає створених груп — усі категорії показано в «Без групи». <button type="button" class="link-btn" data-action="open-groups-settings">Створити групу →</button></div>`
+      : '';
+
+    catListEl.innerHTML = hintBanner + sortedGroups
+      .map((grp) => {
+        const pct = comp.monthTotalCents > 0 ? (grp.totalCents / comp.monthTotalCents) * 100 : 0;
+        const pctText = pct.toFixed(1);
+        const isOpen = state.openReportGroups.has(grp.id);
+        const memberRows = grp.categories
+          .map((cat) => {
+            const catPct = grp.totalCents > 0 ? (cat.totalCents / grp.totalCents) * 100 : 0;
+            return `
+              <button
+                type="button"
+                class="subcat-row subcat-row--btn"
+                data-action="drilldown-history"
+                data-filter-type="category"
+                data-category="${escapeHtml(cat.name)}"
+                data-source-month="${escapeHtml(state.reportMonth)}"
+              >
+                <span class="subcat-row__head">
+                  <span>${escapeHtml(cat.name)}</span>
+                  <span class="subcat-row__val">${escapeHtml(formatSensitiveMoney(cat.totalCents, masked))} · ${catPct.toFixed(1)}%</span>
+                </span>
+                <span class="progress-track progress-track--thin">
+                  <span class="progress-fill" style="display:block;width:${Math.max(0, Math.min(100, catPct)).toFixed(1)}%;background-color:${escapeHtml(grp.color)}"></span>
+                </span>
+              </button>
+            `;
+          })
+          .join('');
+
+        return `
+          <div class="cat-report-card ${isOpen ? 'is-open' : ''}">
+            <button
+              type="button"
+              class="cat-report-btn"
+              data-action="toggle-report-group"
+              data-id="${escapeHtml(grp.id)}"
+              aria-expanded="${isOpen ? 'true' : 'false'}"
+            >
+              <span class="cat-report-head">
+                <span class="cat-report-name cat-report-name--icon">
+                  <span class="donut-dot" style="background-color:${escapeHtml(grp.color)}" aria-hidden="true"></span>
+                  <span>${escapeHtml(grp.name)} <span class="field-hint">(${grp.categories.length})</span></span>
+                </span>
+                <span class="cat-report-stats">
+                  ${escapeHtml(formatSensitiveMoney(grp.totalCents, masked))}<span class="cat-report-pct">${pctText}%</span>
+                </span>
+              </span>
+              <span class="progress-track">
+                <span class="progress-fill" style="display:block;width:${Math.max(0, Math.min(100, pct)).toFixed(1)}%;background-color:${escapeHtml(grp.color)}"></span>
+              </span>
+            </button>
+            ${isOpen ? `<div class="subcat-breakdown">${memberRows}</div>` : ''}
+          </div>
+        `;
+      })
+      .join('');
+    return;
+  }
+
+  const coloredCats = sortedCats.map((cat, idx) => Object.assign({}, cat, {
+    color: CHART_PALETTE[idx % CHART_PALETTE.length]
+  }));
+  renderDonutChart(coloredCats, comp.monthTotalCents, masked, 'categories');
+
+  catListEl.innerHTML = coloredCats
     .map((cat) => {
       const pct = comp.monthTotalCents > 0 ? (cat.totalCents / comp.monthTotalCents) * 100 : 0;
       const pctText = pct.toFixed(1);
@@ -553,13 +699,16 @@ export function renderReportTab() {
             aria-expanded="${isOpen ? 'true' : 'false'}"
           >
             <span class="cat-report-head">
-              <span class="cat-report-name">${escapeHtml(cat.name)}</span>
+              <span class="cat-report-name cat-report-name--icon">
+                <span class="donut-dot" style="background-color:${escapeHtml(cat.color)}" aria-hidden="true"></span>
+                <span>${escapeHtml(cat.name)}</span>
+              </span>
               <span class="cat-report-stats">
                 ${escapeHtml(formatSensitiveMoney(cat.totalCents, masked))}${escapeHtml(limitHint)}<span class="cat-report-pct">${pctText}%</span>
               </span>
             </span>
             <span class="progress-track">
-              <span class="progress-fill" style="display:block;width:${Math.max(0, Math.min(100, pct)).toFixed(1)}%"></span>
+              <span class="progress-fill" style="display:block;width:${Math.max(0, Math.min(100, pct)).toFixed(1)}%;background-color:${escapeHtml(cat.color)}"></span>
             </span>
           </button>
           ${isOpen ? `

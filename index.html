@@ -446,12 +446,19 @@
           <div id="reportDailyChart" class="chart-card"></div>
         </section>
 
-        <!-- Розподіл за категоріями -->
-        <section class="form-section" aria-label="Розподіл по категоріях">
-          <div class="section-row">
-            <h2 class="section-title">По категоріях</h2>
-            <span class="field-hint">Натисніть для підкатегорій</span>
+        <!-- Розподіл за категоріями та групами -->
+        <section class="form-section" aria-label="Розподіл по категоріях та групах">
+          <div class="section-row section-row--center">
+            <h2 class="section-title" id="reportBreakdownTitle">По категоріях</h2>
+            <div class="report-mode-actions">
+              <div class="segmented-control segmented-control--2 segmented-control--mini" id="reportBreakdownSegmented" role="group" aria-label="Режим діаграми">
+                <button type="button" class="seg-btn seg-btn--xs is-active" data-action="set-report-mode" data-mode="categories">Категорії</button>
+                <button type="button" class="seg-btn seg-btn--xs" data-action="set-report-mode" data-mode="groups">Групи</button>
+              </div>
+              <button type="button" class="link-btn" data-action="open-groups-settings" title="Налаштувати групи категорій">Групи</button>
+            </div>
           </div>
+          <div id="reportDonutCard" class="chart-card donut-card" hidden></div>
           <div id="reportCategoriesList" class="report-categories"></div>
         </section>
 
@@ -680,6 +687,24 @@
             <button type="submit" id="addCategoryBtn" class="btn btn--solid">Додати</button>
           </form>
           <div id="settingsCategoriesList" class="manage-list"></div>
+        </section>
+
+        <!-- Групи категорій для діаграм -->
+        <section class="settings-block" id="settingsGroupsBlock">
+          <h3 class="settings-block__title">Групи категорій (для діаграм)</h3>
+          <span class="field-hint">Об'єднуйте кілька категорій в одну групу (напр. «Обов'язкові», «Розваги»), щоб бачити їх разом на кільцевій діаграмі у Звіті.</span>
+          <form id="addCategoryGroupForm" class="inline-form">
+            <input
+              type="text"
+              id="newCategoryGroupInput"
+              class="text-input"
+              maxlength="40"
+              placeholder="Нова група (напр. Обов'язкові)"
+              aria-label="Назва нової групи категорій"
+            >
+            <button type="submit" id="addCategoryGroupBtn" class="btn btn--solid">Додати</button>
+          </form>
+          <div id="settingsCategoryGroupsList" class="manage-list"></div>
         </section>
 
         <!-- Джерела доходу -->

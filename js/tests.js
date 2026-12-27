@@ -28,7 +28,8 @@ import {
   computeCashflowMetrics,
   computeDailySpendingSeries,
   computeSixMonthTrend,
-  computeTagAnalytics
+  computeTagAnalytics,
+  computeGroupedCategoryBreakdown
 } from './state.js';
 import { hashPin } from './security.js';
 import ExpenseDB from './db.js';
@@ -36,7 +37,10 @@ import {
   ILLUSTRATION_OPTIONS,
   resolveCategoryIllustrationKey,
   getCategoryIllustrationSvg,
-  getIllustrationSvgByKey
+  getIllustrationSvgByKey,
+  WALLET_ICON_OPTIONS,
+  resolveWalletIconKey,
+  getWalletIconSvgByKey
 } from './illustrations.js';
 
 const TEST_DB_NAME = 'vmy_fin_test_db';
@@ -652,6 +656,81 @@ const tests = [
     const restored = await ExpenseDB.getSettings();
     assertDeepEqual(restored.incomeSources, customList, 'incomeSources відновлено');
     assertEqual(restored.defaultIncomeSource, 'Дивіденди', 'defaultIncomeSource відновлено');
+  }],
+
+  // === 10. Wallet Icons & Category Groups ===
+  ['illustrations: усі 12 іконок рахунків рендеряться без id та resolveWalletIconKey працює', () => {
+    assertEqual(WALLET_ICON_OPTIONS.length, 12, '12 опцій іконок рахунків');
+    WALLET_ICON_OPTIONS.forEach((opt) => {
+      const svg = getWalletIconSvgByKey(opt.key);
+      assertTrue(svg.includes('<svg') && svg.includes('</svg>'), `валідний SVG для ${opt.key}`);
+      assertTrue(!/\bid="/.test(svg), `без id у ${opt.key}`);
+    });
+    assertEqual(resolveWalletIconKey('Готівка'), 'cash', 'ключове слово готівка');
+    assertEqual(resolveWalletIconKey('Монобанк'), 'bank', 'ключове слово моно');
+    assertEqual(resolveWalletIconKey('Банка на відпустку'), 'piggy', 'ключове слово банка');
+    assertEqual(resolveWalletIconKey('USD картка'), 'globe', 'ключове слово USD');
+    assertEqual(resolveWalletIconKey('Монобанк', { 'Монобанк': 'star' }), 'star', 'явна іконка має пріоритет');
+    assertEqual(resolveWalletIconKey('Незвичний рахунок'), 'card', 'fallback card');
+  }],
+  ['state: computeGroupedCategoryBreakdown групує без подвійного підрахунку та з «Без групи»', () => {
+    const cats = [
+      { id: 'cat_food', name: 'Продукти' },
+      { id: 'cat_home', name: 'Побут' },
+      { id: 'cat_fun', name: 'Розваги' },
+      { id: 'cat_other', name: 'Інше' }
+    ];
+    const groups = [
+      { id: 'g1', name: "Обов'язкові", categoryIds: ['cat_food', 'cat_home'], color: '#26a665' },
+      { id: 'g2', name: 'Вільні', categoryIds: ['cat_home', 'cat_fun'], color: '#64748b' } // cat_home дублюється -> лишається у g1
+    ];
+    const exps = [
+      { type: 'expense', items: [{ categoryId: 'cat_food', categoryName: 'Продукти', amountCents: 30000 }] },
+      { type: 'expense', items: [{ categoryId: 'cat_home', categoryName: 'Побут', amountCents: 20000 }] },
+      { type: 'expense', items: [{ categoryId: 'cat_fun', categoryName: 'Розваги', amountCents: 15000 }] },
+      { type: 'expense', items: [{ categoryId: 'cat_other', categoryName: 'Інше', amountCents: 5000 }] }
+    ];
+    const { sortedCats, sortedGroups } = computeGroupedCategoryBreakdown(exps, cats, groups);
+    assertEqual(sortedCats.length, 4, '4 окремі категорії');
+    assertEqual(sortedGroups.length, 3, '2 групи + Без групи');
+    assertEqual(sortedGroups[0].name, "Обов'язкові", 'перша група за сумою');
+    assertEqual(sortedGroups[0].totalCents, 50000, 'Продукти + Побут = 50000');
+    assertEqual(sortedGroups[1].name, 'Вільні', 'друга група');
+    assertEqual(sortedGroups[1].totalCents, 15000, 'тільки Розваги (без дубля Побут)');
+    assertEqual(sortedGroups[2].name, 'Без групи', 'Інше потрапило у Без групи');
+    assertEqual(sortedGroups[2].totalCents, 5000, 'сума Без групи');
+  }],
+  ['db: walletIcons синхронізується при перейменуванні рахунку та зберігається у бекапі', async () => {
+    await deleteTestDb();
+    await ExpenseDB.init(TEST_DB_NAME);
+    await ExpenseDB.saveSetting('walletIcons', { 'Картка': 'bank', 'Готівка': 'cash' });
+    await ExpenseDB.renameWallet(0, 'Моно');
+    const settings = await ExpenseDB.getSettings();
+    assertEqual(settings.walletIcons['Моно'], 'bank', 'іконку синхронізовано на нову назву');
+    assertEqual(settings.walletIcons['Картка'], undefined, 'стару назву видалено');
+
+    const backup = await ExpenseDB.exportBackup();
+    assertEqual(backup.settings.walletIcons['Моно'], 'bank', 'walletIcons у бекапі');
+    await ExpenseDB.importBackup(backup, 'replace');
+    const restored = await ExpenseDB.getSettings();
+    assertEqual(restored.walletIcons['Моно'], 'bank', 'walletIcons відновлено');
+  }],
+  ['db: categoryGroups зберігається, дедуплікує categoryIds і відновлюється з бекапу', async () => {
+    await deleteTestDb();
+    await ExpenseDB.init(TEST_DB_NAME);
+    await ExpenseDB.saveSetting('categoryGroups', [
+      { id: 'grp_1', name: "Обов'язкові", categoryIds: ['cat_food', 'cat_home'], color: '#26a665' },
+      { id: 'grp_2', name: 'Дозвілля', categoryIds: ['cat_home', 'cat_fun'], color: '#52b788' }
+    ]);
+    const s = await ExpenseDB.getSettings();
+    assertEqual(s.categoryGroups.length, 2, '2 групи');
+    assertDeepEqual(s.categoryGroups[0].categoryIds, ['cat_food', 'cat_home'], 'група 1');
+    assertDeepEqual(s.categoryGroups[1].categoryIds, ['cat_fun'], 'дублікат cat_home видалено з групи 2');
+
+    const backup = await ExpenseDB.exportBackup();
+    await ExpenseDB.importBackup(backup, 'replace');
+    const restored = await ExpenseDB.getSettings();
+    assertEqual(restored.categoryGroups.length, 2, 'categoryGroups відновлено з бекапу');
   }]
 ];
 

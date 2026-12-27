@@ -36,7 +36,12 @@ import {
   computeAdjustedInitialBalances
 } from '../state.js';
 import { openModal, closeModal, showToast } from '../ui.js';
-import { getCategoryIllustrationSvg, CARD_ARROW_SVG, CARD_CHECK_SVG } from '../illustrations.js';
+import {
+  getCategoryIllustrationSvg,
+  getWalletIconSvg,
+  CARD_ARROW_SVG,
+  CARD_CHECK_SVG
+} from '../illustrations.js';
 
 function createEmptySplitPart() {
   return {
@@ -193,6 +198,7 @@ export function renderInputBalanceCard() {
       .map((w) => {
         const wBal = balances[w] || 0;
         const isSelected = w === state.selectedWallet;
+        const wIcon = getWalletIconSvg(w, state.settings.walletIcons);
         return `
           <button
             type="button"
@@ -201,6 +207,7 @@ export function renderInputBalanceCard() {
             data-name="${escapeHtml(w)}"
             aria-pressed="${isSelected ? 'true' : 'false'}"
           >
+            <span class="balance-wallet-pill__icon" aria-hidden="true">${wIcon}</span>
             <span class="balance-wallet-pill__name">${escapeHtml(w)}</span>
             <span class="balance-wallet-pill__val">${escapeHtml(formatSensitiveMoney(wBal, masked))}</span>
           </button>
@@ -820,18 +827,24 @@ function renderTransferWallets() {
   const { balances } = computeWalletBalances(state.expenses, state.settings);
   const masked = Boolean(state.settings.privacyMask);
 
-  const renderBtn = (w, selected, action) => `
-    <button
-      type="button"
-      class="tile-btn wallet-btn-stacked ${selected ? 'is-selected' : ''}"
-      data-action="${action}"
-      data-name="${escapeHtml(w)}"
-      aria-pressed="${selected ? 'true' : 'false'}"
-    >
-      <span>${escapeHtml(w)}</span>
-      <span class="wallet-btn__bal">${escapeHtml(formatSensitiveMoney(balances[w] || 0, masked))}</span>
-    </button>
-  `;
+  const renderBtn = (w, selected, action) => {
+    const wIcon = getWalletIconSvg(w, state.settings.walletIcons);
+    return `
+      <button
+        type="button"
+        class="tile-btn wallet-btn-stacked ${selected ? 'is-selected' : ''}"
+        data-action="${action}"
+        data-name="${escapeHtml(w)}"
+        aria-pressed="${selected ? 'true' : 'false'}"
+      >
+        <span class="wallet-btn__head">
+          <span class="inline-wallet-icon" aria-hidden="true">${wIcon}</span>
+          <span>${escapeHtml(w)}</span>
+        </span>
+        <span class="wallet-btn__bal">${escapeHtml(formatSensitiveMoney(balances[w] || 0, masked))}</span>
+      </button>
+    `;
+  };
 
   fromGrid.innerHTML = wallets.map((w) => renderBtn(w, w === state.selectedWallet, 'select-transfer-from')).join('');
   toGrid.innerHTML = wallets.map((w) => renderBtn(w, w === state.transferToWallet, 'select-transfer-to')).join('');
@@ -857,6 +870,7 @@ export function renderWallets() {
   grid.innerHTML = wallets
     .map((wallet) => {
       const selected = wallet === state.selectedWallet;
+      const wIcon = getWalletIconSvg(wallet, state.settings.walletIcons);
       return `
         <button
           type="button"
@@ -865,7 +879,10 @@ export function renderWallets() {
           data-name="${escapeHtml(wallet)}"
           aria-pressed="${selected ? 'true' : 'false'}"
         >
-          <span>${escapeHtml(wallet)}</span>
+          <span class="wallet-btn__head">
+            <span class="inline-wallet-icon" aria-hidden="true">${wIcon}</span>
+            <span>${escapeHtml(wallet)}</span>
+          </span>
           <span class="wallet-btn__bal">${escapeHtml(formatSensitiveMoney(balances[wallet] || 0, masked))}</span>
         </button>
       `;

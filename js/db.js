@@ -84,6 +84,8 @@ const DEFAULT_SETTINGS = {
   lastBackupAt: 0,
   budgetConfig: createEmptyBudgetConfig(0),
   walletInitialBalances: {},
+  walletIcons: {},
+  categoryGroups: [],
   quickTemplates: [],
   recurringItems: [],
   fxRates: { USD: DEFAULT_FX_RATES.USD, EUR: DEFAULT_FX_RATES.EUR },
@@ -395,6 +397,53 @@ function sanitizeWalletInitialBalances(rawMap) {
   return out;
 }
 
+function sanitizeWalletIcons(rawMap) {
+  const out = {};
+  if (!rawMap || typeof rawMap !== 'object') return out;
+  Object.keys(rawMap).forEach((w) => {
+    const key = String(w || '').trim();
+    const icon = typeof rawMap[w] === 'string' ? rawMap[w].trim() : '';
+    if (key && icon) {
+      out[key] = icon;
+    }
+  });
+  return out;
+}
+
+function sanitizeCategoryGroups(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const seenIds = new Set();
+  const usedCatIds = new Set();
+  return rawList
+    .map((g) => {
+      if (!g || typeof g !== 'object') return null;
+      const name = String(g.name || '').trim();
+      if (!name) return null;
+      let id = typeof g.id === 'string' && g.id.trim() ? g.id.trim() : generateId('grp');
+      if (seenIds.has(id)) id = generateId('grp');
+      seenIds.add(id);
+      const rawCats = Array.isArray(g.categoryIds) ? g.categoryIds : [];
+      const categoryIds = [];
+      rawCats.forEach((cid) => {
+        const cleanCid = String(cid || '').trim();
+        if (cleanCid && !usedCatIds.has(cleanCid)) {
+          usedCatIds.add(cleanCid);
+          categoryIds.push(cleanCid);
+        }
+      });
+      const color = typeof g.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(g.color.trim())
+        ? g.color.trim()
+        : '';
+      return {
+        id,
+        name: name.slice(0, 40),
+        categoryIds,
+        color
+      };
+    })
+    .filter(Boolean);
+}
+
 function sanitizeQuickTemplates(rawList) {
   if (!Array.isArray(rawList)) return [];
   return rawList
@@ -519,6 +568,8 @@ function sanitizeSettings(raw) {
     lastBackupAt,
     budgetConfig,
     walletInitialBalances: sanitizeWalletInitialBalances(src.walletInitialBalances),
+    walletIcons: sanitizeWalletIcons(src.walletIcons),
+    categoryGroups: sanitizeCategoryGroups(src.categoryGroups),
     quickTemplates: sanitizeQuickTemplates(src.quickTemplates),
     recurringItems: sanitizeRecurringItems(src.recurringItems),
     fxRates: sanitizeFxRates(src.fxRates),
@@ -965,6 +1016,14 @@ export async function renameWallet(walletIndex, rawNewName) {
       nextBalances[newName] = nextBalances[oldName];
       delete nextBalances[oldName];
       setStore.put({ key: 'walletInitialBalances', value: nextBalances });
+    }
+
+    // Синхронізація іконки рахунку
+    const nextIcons = Object.assign({}, settings.walletIcons);
+    if (Object.prototype.hasOwnProperty.call(nextIcons, oldName)) {
+      nextIcons[newName] = nextIcons[oldName];
+      delete nextIcons[oldName];
+      setStore.put({ key: 'walletIcons', value: nextIcons });
     }
 
     // Синхронізація шаблонів
