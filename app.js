@@ -1624,6 +1624,39 @@ async function handleDelegatedAction(event) {
       return;
     }
 
+    case 'toggle-sub-icon-picker': {
+      const key = `${el.dataset.catId}:${el.dataset.subIndex}`;
+      state.openSettingsSubIcon = state.openSettingsSubIcon === key ? null : key;
+      renderSettingsModal();
+      return;
+    }
+
+    case 'set-sub-icon': {
+      const cat = getCategoryById(el.dataset.catId);
+      const subName = cat ? cat.subcategories[Number(el.dataset.subIndex)] : '';
+      if (!cat || !subName) return;
+      const iconKey = el.dataset.icon || '';
+      const nextIcons = Object.assign({}, cat.subIcons || {});
+      if (iconKey) nextIcons[subName] = iconKey;
+      else delete nextIcons[subName];
+      try {
+        await ExpenseDB.saveCategory({
+          id: cat.id,
+          name: cat.name,
+          subcategories: cat.subcategories.slice(),
+          order: cat.order,
+          subIcons: nextIcons
+        });
+        state.categories = await ExpenseDB.getCategories();
+        state.openSettingsSubIcon = null;
+        renderSettingsModal();
+        rerenderDependentViews();
+      } catch (err) {
+        showToast(err && err.message ? err.message : 'Не вдалося зберегти іконку.');
+      }
+      return;
+    }
+
     case 'delete-subcategory': {
       const catId = el.dataset.catId;
       const subIdx = Number(el.dataset.subIndex);
