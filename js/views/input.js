@@ -38,6 +38,7 @@ import {
 import { openModal, closeModal, showToast } from '../ui.js';
 import {
   getCategoryIllustrationSvg,
+  getSubcategoryIconSvg,
   getWalletIconSvg,
   CARD_ARROW_SVG,
   CARD_CHECK_SVG
@@ -773,14 +774,15 @@ export function renderCategoryAndSubcategory() {
     subGrid.innerHTML = selectedCat.subcategories
       .map((sub) => {
         const selected = sub === activeSubcategory;
+        const subIcon = getSubcategoryIconSvg(selectedCat, sub);
         return `
           <button
             type="button"
-            class="chip-btn ${selected ? 'is-selected' : ''}"
+            class="chip-btn ${subIcon ? 'chip-btn--icon' : ''} ${selected ? 'is-selected' : ''}"
             data-action="select-subcategory"
             data-name="${escapeHtml(sub)}"
             aria-pressed="${selected ? 'true' : 'false'}"
-          >${escapeHtml(sub)}</button>
+          >${subIcon ? `<span class="sub-ico" aria-hidden="true">${subIcon}</span>` : ''}${escapeHtml(sub)}</button>
         `;
       })
       .join('');

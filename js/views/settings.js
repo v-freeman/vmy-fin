@@ -8,7 +8,9 @@ import {
   getIllustrationSvgByKey,
   WALLET_ICON_OPTIONS,
   resolveWalletIconKey,
-  getWalletIconSvgByKey
+  getWalletIconSvgByKey,
+  SUBCATEGORY_ICON_OPTIONS,
+  getSubcategoryIconSvgByKey
 } from '../illustrations.js';
 
 export async function renderSettingsModal() {
@@ -134,13 +136,29 @@ export async function renderSettingsModal() {
       const isLast = idx === totalCats - 1;
 
       const subsHtml = (cat.subcategories || [])
-        .map((sub, sIdx) => `
+        .map((sub, sIdx) => {
+          const subKey = `${cat.id}:${sIdx}`;
+          const isSubIconOpen = state.openSettingsSubIcon === subKey;
+          const activeSubIcon = (cat.subIcons && cat.subIcons[sub]) || '';
+          const triggerSvg = getSubcategoryIconSvgByKey(activeSubIcon);
+          return `
+          <div class="sub-manage-item">
           <form
             class="sub-manage-row"
             data-form-action="rename-subcategory"
             data-cat-id="${escapeHtml(cat.id)}"
             data-sub-index="${sIdx}"
           >
+            <button
+              type="button"
+              class="icon-btn sub-icon-trigger ${isSubIconOpen ? 'is-open' : ''}"
+              data-action="toggle-sub-icon-picker"
+              data-cat-id="${escapeHtml(cat.id)}"
+              data-sub-index="${sIdx}"
+              aria-expanded="${isSubIconOpen ? 'true' : 'false'}"
+              aria-label="Іконка підкатегорії ${escapeHtml(sub)}"
+              title="Обрати іконку"
+            >${triggerSvg || '<span class="sub-icon-trigger__empty" aria-hidden="true">＋</span>'}</button>
             <input
               type="text"
               class="text-input"
@@ -159,7 +177,36 @@ export async function renderSettingsModal() {
               aria-label="Видалити підкатегорію ${escapeHtml(sub)}"
             >✕</button>
           </form>
-        `)
+          ${isSubIconOpen ? `
+            <div class="sub-icon-picker" role="group" aria-label="Іконка для підкатегорії ${escapeHtml(sub)}">
+              <button
+                type="button"
+                class="sub-icon-pick-btn sub-icon-pick-btn--none ${activeSubIcon ? '' : 'is-selected'}"
+                data-action="set-sub-icon"
+                data-cat-id="${escapeHtml(cat.id)}"
+                data-sub-index="${sIdx}"
+                data-icon=""
+                title="Без іконки"
+                aria-label="Без іконки"
+              >∅</button>
+              ${SUBCATEGORY_ICON_OPTIONS.map((opt) => `
+                <button
+                  type="button"
+                  class="sub-icon-pick-btn ${activeSubIcon === opt.key ? 'is-selected' : ''}"
+                  data-action="set-sub-icon"
+                  data-cat-id="${escapeHtml(cat.id)}"
+                  data-sub-index="${sIdx}"
+                  data-icon="${opt.key}"
+                  title="${escapeHtml(opt.label)}"
+                  aria-label="${escapeHtml(opt.label)}"
+                  aria-pressed="${activeSubIcon === opt.key ? 'true' : 'false'}"
+                >${getSubcategoryIconSvgByKey(opt.key)}</button>
+              `).join('')}
+            </div>
+          ` : ''}
+          </div>
+        `;
+        })
         .join('');
 
       return `

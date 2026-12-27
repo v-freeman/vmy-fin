@@ -22,7 +22,7 @@ import {
   computeTagAnalytics,
   computeGroupedCategoryBreakdown
 } from '../state.js';
-import { getWalletIconSvg } from '../illustrations.js';
+import { getWalletIconSvg, getSubcategoryIconSvg } from '../illustrations.js';
 import { openModal, closeModal, showToast } from '../ui.js';
 
 function renderCashflowCard(masked) {
@@ -666,6 +666,7 @@ export function renderReportTab() {
         .sort((a, b) => b[1] - a[1])
         .map(([subKey, subCents]) => {
           const subLabel = subKey || 'Без підкатегорії';
+          const subIconSvg = subKey ? getSubcategoryIconSvg(state.categories.find((c) => c.id === cat.id || c.name === cat.name), subKey) : '';
           const subPct = cat.totalCents > 0 ? (subCents / cat.totalCents) * 100 : 0;
           return `
             <button
@@ -678,7 +679,7 @@ export function renderReportTab() {
               data-source-month="${escapeHtml(state.reportMonth)}"
             >
               <span class="subcat-row__head">
-                <span>${escapeHtml(subLabel)}</span>
+                <span>${subIconSvg ? `<span class="sub-ico sub-ico--sm" aria-hidden="true">${subIconSvg}</span>` : ''}${escapeHtml(subLabel)}</span>
                 <span class="subcat-row__val">${escapeHtml(formatSensitiveMoney(subCents, masked))} · ${subPct.toFixed(1)}%</span>
               </span>
               <span class="progress-track progress-track--thin">

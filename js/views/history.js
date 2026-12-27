@@ -11,7 +11,7 @@ import {
   getFilteredHistoryExpenses,
   getMatchingExpenseCents
 } from '../state.js';
-import { getWalletIconSvg } from '../illustrations.js';
+import { getWalletIconSvg, getSubcategoryIconSvg } from '../illustrations.js';
 
 function getActiveFilterLabel(filter) {
   if (!filter) return '';
@@ -88,11 +88,14 @@ function renderExpenseCardHtml(exp) {
     `;
   } else {
     const first = exp.items[0] || { categoryName: 'Інше', subcategory: '' };
+    const firstCat = state.categories.find((c) => c.id === first.categoryId) ||
+      state.categories.find((c) => c.name === first.categoryName);
+    const firstSubIcon = first.subcategory ? getSubcategoryIconSvg(firstCat, first.subcategory) : '';
     bodyHtml = `
       <div class="expense-card__main">
         <div class="expense-card__info">
           <div class="expense-card__title">${escapeHtml(first.categoryName)}</div>
-          ${first.subcategory ? `<div class="expense-card__sub">${escapeHtml(first.subcategory)}</div>` : ''}
+          ${first.subcategory ? `<div class="expense-card__sub">${firstSubIcon ? `<span class="sub-ico sub-ico--sm" aria-hidden="true">${firstSubIcon}</span>` : ''}${escapeHtml(first.subcategory)}</div>` : ''}
         </div>
         <div class="expense-card__amount">${escapeHtml(formatMoney(exp.amountCents))}</div>
       </div>
