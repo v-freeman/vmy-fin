@@ -530,3 +530,191 @@ export function getWalletIconSvgByKey(key) {
 export function getWalletIconSvg(walletName, walletIconsMap = null) {
   return getWalletIconSvgByKey(resolveWalletIconKey(walletName, walletIconsMap));
 }
+
+/* ==================== КОЛЬОРОВІ ІКОНКИ ДЛЯ ПІДКАТЕГОРІЙ ==================== */
+
+function wrapSubIcon(inner) {
+  return `<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">${inner}</svg>`;
+}
+
+/** 30 кольорових іконок для підкатегорій (без id-атрибутів) */
+export const SUBCATEGORY_ICONS = {
+  cart: wrapSubIcon(
+    '<path d="M2 4h3l2.4 10.5h10.2L20 7H6.2" stroke="#455a64" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M6.4 7H20l-2.4 7.5H8.8z" fill="#ff9800"/><circle cx="9.5" cy="19" r="1.8" fill="#455a64"/><circle cx="17" cy="19" r="1.8" fill="#455a64"/>'
+  ),
+  apple: wrapSubIcon(
+    '<path d="M12 7.5C9 5.5 4.5 7.5 4.5 12c0 4 2.7 8 5 8 1 0 1.6-.6 2.5-.6s1.5.6 2.5.6c2.3 0 5-4 5-8 0-4.5-4.5-6.5-7.5-4.5z" fill="#e53935"/>' +
+    '<path d="M12 7.5c0-2 1-3.5 3-4 0 2-1 3.5-3 4z" fill="#43a047"/><ellipse cx="8.5" cy="11" rx="1.2" ry="2" fill="#ef9a9a" opacity=".7"/>'
+  ),
+  coffee: wrapSubIcon(
+    '<path d="M4 9h12v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z" fill="#8d6e63"/><path d="M16 10h1.5a2.5 2.5 0 0 1 0 5H16" stroke="#6d4c41" stroke-width="1.8"/>' +
+    '<rect x="3" y="19.5" width="14" height="1.8" rx=".9" fill="#bcaaa4"/><path d="M8 3.5c-1 1 1 2 0 3.2M12 3.5c-1 1 1 2 0 3.2" stroke="#b0bec5" stroke-width="1.4" stroke-linecap="round"/>'
+  ),
+  fish: wrapSubIcon(
+    '<path d="M2 12c3-5 9-6 13-3l5-3v12l-5-3c-4 3-10 2-13-3z" fill="#29b6f6"/><path d="M15 9l5-3v12l-5-3z" fill="#0288d1"/>' +
+    '<circle cx="7.5" cy="11" r="1.2" fill="#fff"/><circle cx="7.5" cy="11" r=".6" fill="#263238"/><path d="M11 9.5c1 1.5 1 3.5 0 5" stroke="#81d4fa" stroke-width="1.2" stroke-linecap="round"/>'
+  ),
+  bread: wrapSubIcon(
+    '<path d="M5 11c-2-4 2-7 7-7s9 3 7 7v8a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19z" fill="#f9a825"/>' +
+    '<path d="M5 11c-2-4 2-7 7-7s9 3 7 7z" fill="#ffca28"/><path d="M9 7.5l1.5 2.5M13 7l1.5 2.5" stroke="#e65100" stroke-width="1.4" stroke-linecap="round"/>'
+  ),
+  pill: wrapSubIcon(
+    '<g transform="rotate(-45 12 12)"><rect x="3" y="8" width="18" height="8" rx="4" fill="#fff" stroke="#e53935" stroke-width="1.4"/>' +
+    '<path d="M12 8h5a4 4 0 0 1 0 8h-5z" fill="#e53935"/><rect x="5" y="9.6" width="5" height="1.6" rx=".8" fill="#ffcdd2"/></g>'
+  ),
+  medic: wrapSubIcon(
+    '<rect x="3" y="3" width="18" height="18" rx="5" fill="#ef5350"/><path d="M10 6.5h4v3.5h3.5v4H14v3.5h-4V14H6.5v-4H10z" fill="#fff"/>'
+  ),
+  gym: wrapSubIcon(
+    '<rect x="2" y="9" width="3" height="6" rx="1" fill="#7e57c2"/><rect x="5" y="6.5" width="3" height="11" rx="1" fill="#5e35b1"/>' +
+    '<rect x="16" y="6.5" width="3" height="11" rx="1" fill="#5e35b1"/><rect x="19" y="9" width="3" height="6" rx="1" fill="#7e57c2"/><rect x="8" y="11" width="8" height="2" fill="#90a4ae"/>'
+  ),
+  bus: wrapSubIcon(
+    '<rect x="3.5" y="3.5" width="17" height="15" rx="3" fill="#fbc02d"/><rect x="5.5" y="6" width="13" height="5" rx="1" fill="#e3f2fd"/>' +
+    '<path d="M12 6v5" stroke="#fbc02d" stroke-width="1"/><circle cx="7.5" cy="15" r="1.2" fill="#fff"/><circle cx="16.5" cy="15" r="1.2" fill="#fff"/>' +
+    '<rect x="5" y="18.5" width="3" height="2.5" rx="1" fill="#455a64"/><rect x="16" y="18.5" width="3" height="2.5" rx="1" fill="#455a64"/>'
+  ),
+  taxi: wrapSubIcon(
+    '<rect x="9" y="2.5" width="6" height="3" rx="1" fill="#212121"/><path d="M4 17v-4l2-5h12l2 5v4z" fill="#ffd600"/>' +
+    '<path d="M7 9.5h10l1 3H6z" fill="#e3f2fd"/><rect x="3" y="15" width="18" height="4" rx="1.5" fill="#fbc02d"/>' +
+    '<circle cx="7.5" cy="19" r="2" fill="#37474f"/><circle cx="16.5" cy="19" r="2" fill="#37474f"/>'
+  ),
+  fuel: wrapSubIcon(
+    '<rect x="4" y="3" width="10" height="17" rx="2" fill="#ef5350"/><rect x="6" y="5.5" width="6" height="4.5" rx=".8" fill="#ffebee"/>' +
+    '<rect x="3" y="20" width="12" height="1.8" rx=".9" fill="#455a64"/><path d="M14 8h2.5a1.5 1.5 0 0 1 1.5 1.5v6a1.3 1.3 0 0 0 2.6 0V8.5L18.5 6" stroke="#455a64" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'
+  ),
+  wrench: wrapSubIcon(
+    '<path d="M20.5 6.5a5 5 0 0 1-6.6 6l-8 8a2 2 0 0 1-2.8-2.8l8-8a5 5 0 0 1 6-6.6l-3 3 .8 2.4 2.4.8z" fill="#78909c"/>' +
+    '<circle cx="5.5" cy="18.5" r="1" fill="#cfd8dc"/>'
+  ),
+  bulb: wrapSubIcon(
+    '<path d="M12 2.5a6.5 6.5 0 0 0-3.8 11.8c.6.5.8 1 .8 1.7h6c0-.7.2-1.2.8-1.7A6.5 6.5 0 0 0 12 2.5z" fill="#ffd600"/>' +
+    '<rect x="9" y="16.5" width="6" height="2" rx="1" fill="#90a4ae"/><rect x="10" y="19" width="4" height="2" rx="1" fill="#607d8b"/><path d="M9.5 8a3 3 0 0 1 2-2" stroke="#fff59d" stroke-width="1.4" stroke-linecap="round"/>'
+  ),
+  home: wrapSubIcon(
+    '<path d="M5 11v9h14v-9z" fill="#ffe0b2"/><path d="M2.5 12L12 3.5l9.5 8.5-1.2 1.2L12 6l-8.3 7.2z" fill="#e53935"/>' +
+    '<rect x="10" y="14" width="4" height="6" rx=".8" fill="#8d6e63"/><rect x="6.5" y="12.5" width="2.5" height="2.5" fill="#4fc3f7"/><rect x="15" y="12.5" width="2.5" height="2.5" fill="#4fc3f7"/>'
+  ),
+  shirt: wrapSubIcon(
+    '<path d="M8.5 3.5L2.5 7l2.5 4 2-1v10.5h10V10l2 1 2.5-4-6-3.5a3.5 3.5 0 0 1-7 0z" fill="#42a5f5"/>' +
+    '<path d="M8.5 3.5a3.5 3.5 0 0 0 7 0" stroke="#1565c0" stroke-width="1.2"/><path d="M7 14h10" stroke="#bbdefb" stroke-width="1.2"/>'
+  ),
+  spray: wrapSubIcon(
+    '<rect x="6" y="9" width="8" height="12" rx="2" fill="#26c6da"/><rect x="7.5" y="12" width="5" height="5" rx="1" fill="#e0f7fa"/>' +
+    '<path d="M8 9V6.5h5L16 5v3.5h-2" fill="#00838f"/><circle cx="18.5" cy="5.5" r=".9" fill="#80deea"/><circle cx="20.5" cy="7.5" r=".9" fill="#80deea"/><circle cx="19" cy="9" r=".9" fill="#80deea"/>'
+  ),
+  movie: wrapSubIcon(
+    '<rect x="3" y="9" width="18" height="11.5" rx="1.5" fill="#37474f"/><path d="M3 9l1.5-4.5L21 8l-.2 1z" fill="#263238"/>' +
+    '<path d="M5.5 5.6l3.6 2.4M10.5 4.6l3.5 2.4M15.5 3.7L19 6" stroke="#ffca28" stroke-width="2"/><path d="M10 12.5v5.5l5-2.75z" fill="#ef5350"/>'
+  ),
+  music: wrapSubIcon(
+    '<path d="M9 17V5.5l11-2.5v12" stroke="#7b1fa2" stroke-width="2" stroke-linejoin="round"/><path d="M9 8l11-2.5" stroke="#7b1fa2" stroke-width="2"/>' +
+    '<ellipse cx="6.5" cy="17.5" rx="3.2" ry="2.6" fill="#ab47bc"/><ellipse cx="17.5" cy="15.5" rx="3.2" ry="2.6" fill="#ab47bc"/>'
+  ),
+  gamepad: wrapSubIcon(
+    '<path d="M6.5 7h11c3 0 4.5 3 4.5 7s-1.5 5-3 5-2-1.5-3.5-3h-8C6 16 5.5 19 4 19s-3-1-3-5 1.5-7 5.5-7z" fill="#66bb6a"/>' +
+    '<path d="M6 11v4M4 13h4" stroke="#1b5e20" stroke-width="1.8" stroke-linecap="round"/><circle cx="16" cy="11.5" r="1.2" fill="#e53935"/><circle cx="19" cy="13.5" r="1.2" fill="#fdd835"/>'
+  ),
+  dining: wrapSubIcon(
+    '<circle cx="12" cy="12" r="8.5" fill="#fff" stroke="#cfd8dc" stroke-width="1.5"/><circle cx="12" cy="12" r="5" fill="#ffcc80"/><circle cx="12" cy="12" r="2.4" fill="#ef6c00"/>' +
+    '<path d="M2 3v6M4 3v6M3 3v18" stroke="#78909c" stroke-width="1.5" stroke-linecap="round"/><path d="M21 3c-2 2-2 6 0 8v10" stroke="#78909c" stroke-width="1.5" stroke-linecap="round"/>'
+  ),
+  gift: wrapSubIcon(
+    '<rect x="3" y="9" width="18" height="12" rx="1.5" fill="#ec407a"/><rect x="2" y="6.5" width="20" height="4" rx="1" fill="#f06292"/>' +
+    '<rect x="10.5" y="6.5" width="3" height="14.5" fill="#ffd54f"/><path d="M12 6.5C9 6.5 7 5 7.5 3.5S10.5 3.5 12 6.5zm0 0c3 0 5-1.5 4.5-3S13.5 3.5 12 6.5z" fill="#ffca28"/>'
+  ),
+  play: wrapSubIcon(
+    '<rect x="2" y="4.5" width="20" height="15" rx="4.5" fill="#e53935"/><path d="M10 8.5v7l6-3.5z" fill="#fff"/>'
+  ),
+  cloud: wrapSubIcon(
+    '<path d="M7 19a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4.8 4.8 0 0 1-.5 9.5z" fill="#4fc3f7"/><path d="M7 19a4.5 4.5 0 0 1-.6-8.96 6 6 0 0 1 3.4-3.2" stroke="#0288d1" stroke-width="1.2" fill="none"/>' +
+    '<path d="M9 15l3-3 3 3M12 12v6" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>'
+  ),
+  phone: wrapSubIcon(
+    '<rect x="6" y="2" width="12" height="20" rx="3" fill="#455a64"/><rect x="7.8" y="4.5" width="8.4" height="13.5" rx="1" fill="#66bb6a"/>' +
+    '<circle cx="12" cy="20" r=".9" fill="#b0bec5"/><path d="M10 9h4M10 12h4" stroke="#e8f5e9" stroke-width="1.4" stroke-linecap="round"/>'
+  ),
+  wifi: wrapSubIcon(
+    '<path d="M2 9.5a14 14 0 0 1 20 0" stroke="#1e88e5" stroke-width="2.2" stroke-linecap="round"/><path d="M5 13a9.5 9.5 0 0 1 14 0" stroke="#42a5f5" stroke-width="2.2" stroke-linecap="round"/>' +
+    '<path d="M8.2 16.4a5 5 0 0 1 7.6 0" stroke="#64b5f6" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="19.5" r="1.8" fill="#1565c0"/>'
+  ),
+  paw: wrapSubIcon(
+    '<ellipse cx="12" cy="16" rx="5" ry="4" fill="#8d6e63"/><ellipse cx="5.5" cy="11" rx="2" ry="2.6" fill="#a1887f"/><ellipse cx="9.5" cy="6.5" rx="2" ry="2.8" fill="#a1887f"/>' +
+    '<ellipse cx="14.5" cy="6.5" rx="2" ry="2.8" fill="#a1887f"/><ellipse cx="18.5" cy="11" rx="2" ry="2.6" fill="#a1887f"/>'
+  ),
+  book: wrapSubIcon(
+    '<path d="M4 4.5A1.5 1.5 0 0 1 5.5 3H19v15H5.5A1.5 1.5 0 0 0 4 19.5z" fill="#3949ab"/><path d="M4 19.5A1.5 1.5 0 0 1 5.5 18H19v3H5.5A1.5 1.5 0 0 1 4 19.5z" fill="#e8eaf6"/>' +
+    '<rect x="7" y="6" width="9" height="2" rx="1" fill="#ffca28"/><path d="M7 10.5h8" stroke="#9fa8da" stroke-width="1.4" stroke-linecap="round"/>'
+  ),
+  plane: wrapSubIcon(
+    '<path d="M21.5 3.5c-1-1-3-.5-4 .5l-4 4-8-2-1.5 1.5 6 3.5-3 3-3-.5L2 15l3.5 1.5L7 20l1.5-1-.5-3 3-3 3.5 6 1.5-1.5-2-8 4-4c1-1 1.5-3 .5-4z" fill="#29b6f6"/>' +
+    '<path d="M13.5 8.5l-8-2L4 8l6 3.5z" fill="#0288d1"/>'
+  ),
+  baby: wrapSubIcon(
+    '<circle cx="12" cy="13" r="8" fill="#ffcc80"/><path d="M12 5c-1.5-1.5-.5-3 1.2-2.5 1.3.4 1 2-.4 2.2" stroke="#6d4c41" stroke-width="1.5" stroke-linecap="round" fill="none"/>' +
+    '<circle cx="9" cy="12.5" r="1.1" fill="#4e342e"/><circle cx="15" cy="12.5" r="1.1" fill="#4e342e"/><path d="M9.5 16.2c1.5 1.3 3.5 1.3 5 0" stroke="#d84315" stroke-width="1.4" stroke-linecap="round"/>' +
+    '<circle cx="7.5" cy="15" r="1.2" fill="#ff8a80" opacity=".6"/><circle cx="16.5" cy="15" r="1.2" fill="#ff8a80" opacity=".6"/>'
+  ),
+  heart: wrapSubIcon(
+    '<path d="M12 21C5 15.5 2.5 12 2.5 8.5A5 5 0 0 1 12 6.5a5 5 0 0 1 9.5 2c0 3.5-2.5 7-9.5 12.5z" fill="#e91e63"/><path d="M6 8.5a2.5 2.5 0 0 1 2.5-2" stroke="#f8bbd0" stroke-width="1.5" stroke-linecap="round"/>'
+  ),
+  sparkle: wrapSubIcon(
+    '<path d="M10 3l1.8 5.2L17 10l-5.2 1.8L10 17l-1.8-5.2L3 10l5.2-1.8z" fill="#ec407a"/><path d="M18 14l.9 2.6 2.6.9-2.6.9L18 21l-.9-2.6-2.6-.9 2.6-.9z" fill="#ffca28"/>' +
+    '<circle cx="19" cy="5" r="1.5" fill="#ab47bc"/>'
+  ),
+  coin: wrapSubIcon(
+    '<circle cx="12" cy="12" r="9.5" fill="#fbc02d"/><circle cx="12" cy="12" r="7" fill="#ffd54f" stroke="#f9a825" stroke-width="1"/>' +
+    '<text x="12" y="16" font-family="system-ui, sans-serif" font-size="10" font-weight="700" fill="#e65100" text-anchor="middle">₴</text>'
+  ),
+  star: wrapSubIcon(
+    '<path d="M12 2.5l2.9 6.2 6.8.8-5 4.700 1.300 6.700L12 17.5 6 20.9l1.300-6.700-5-4.700 6.8-.8z" fill="#ffc107" stroke="#ff8f00" stroke-width="1" stroke-linejoin="round"/>'
+  )
+};
+
+export const SUBCATEGORY_ICON_OPTIONS = [
+  { key: 'cart', label: 'Супермаркет' },
+  { key: 'apple', label: 'Фрукти' },
+  { key: 'coffee', label: 'Кава' },
+  { key: 'fish', label: 'Риба' },
+  { key: 'bread', label: 'Випічка' },
+  { key: 'pill', label: 'Ліки' },
+  { key: 'medic', label: 'Медицина' },
+  { key: 'gym', label: 'Спорт' },
+  { key: 'bus', label: 'Громадський транспорт' },
+  { key: 'taxi', label: 'Таксі' },
+  { key: 'fuel', label: 'Пальне' },
+  { key: 'wrench', label: 'Ремонт' },
+  { key: 'bulb', label: 'Комунальні' },
+  { key: 'home', label: 'Дім' },
+  { key: 'shirt', label: 'Одяг' },
+  { key: 'spray', label: 'Хімія' },
+  { key: 'movie', label: 'Кіно' },
+  { key: 'music', label: 'Музика' },
+  { key: 'gamepad', label: 'Ігри' },
+  { key: 'dining', label: 'Ресторан' },
+  { key: 'gift', label: 'Подарунок' },
+  { key: 'play', label: 'Стрімінг' },
+  { key: 'cloud', label: 'Хмара' },
+  { key: 'phone', label: 'Телефон' },
+  { key: 'wifi', label: 'Інтернет' },
+  { key: 'paw', label: 'Тварини' },
+  { key: 'book', label: 'Книги' },
+  { key: 'plane', label: 'Подорожі' },
+  { key: 'baby', label: 'Діти' },
+  { key: 'heart', label: 'Благодійність' },
+  { key: 'sparkle', label: 'Догляд' },
+  { key: 'coin', label: 'Гроші' },
+  { key: 'star', label: 'Улюблене' }
+];
+
+export function getSubcategoryIconSvgByKey(key) {
+  return Object.prototype.hasOwnProperty.call(SUBCATEGORY_ICONS, key) ? SUBCATEGORY_ICONS[key] : '';
+}
+
+/** Повертає SVG іконки підкатегорії або '' якщо іконку не призначено */
+export function getSubcategoryIconSvg(category, subName) {
+  const map = category && category.subIcons;
+  if (!map || typeof map !== 'object' || !subName) return '';
+  return getSubcategoryIconSvgByKey(map[subName]);
+}

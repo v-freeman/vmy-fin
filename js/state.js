@@ -82,6 +82,7 @@ export const state = {
   openSettingsCatId: null,
   openSettingsGroupId: null,
   openSettingsWalletIcon: null,
+  openSettingsSubIcon: null,
   editingWalletIndex: null,
   editingIncomeSourceIndex: null,
 

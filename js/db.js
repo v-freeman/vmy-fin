@@ -329,8 +329,20 @@ function sanitizeCategory(raw, fallbackOrder) {
     name,
     subcategories: subs,
     order,
-    icon
+    icon,
+    subIcons: sanitizeSubIcons(raw.subIcons, subs)
   };
+}
+
+/** Залишає лише іконки для існуючих підкатегорій: { 'Назва підкатегорії': 'ключ' } */
+function sanitizeSubIcons(rawMap, subs) {
+  const out = {};
+  if (!rawMap || typeof rawMap !== 'object') return out;
+  subs.forEach((s) => {
+    const key = typeof rawMap[s] === 'string' ? rawMap[s].trim() : '';
+    if (key && key.length <= 30) out[s] = key;
+  });
+  return out;
 }
 
 function sanitizePositiveMap(rawMap) {
@@ -745,6 +757,9 @@ export async function saveCategory(category) {
   if (category.icon === undefined && existing && existing.icon) {
     sanitized.icon = existing.icon;
   }
+  if (category.subIcons === undefined && existing && existing.subIcons) {
+    sanitized.subIcons = sanitizeSubIcons(existing.subIcons, sanitized.subcategories);
+  }
   if (!Number.isFinite(Number(category.order))) {
     if (existing && Number.isFinite(existing.order)) {
       sanitized.order = existing.order;
@@ -842,7 +857,12 @@ export async function renameSubcategory(catId, subIndex, rawNewName) {
 
   const oldName = subs[subIndex];
   subs[subIndex] = newName;
-  const updatedCat = Object.assign({}, cat, { subcategories: subs });
+  const nextSubIcons = Object.assign({}, cat.subIcons || {});
+  if (Object.prototype.hasOwnProperty.call(nextSubIcons, oldName)) {
+    nextSubIcons[newName] = nextSubIcons[oldName];
+    delete nextSubIcons[oldName];
+  }
+  const updatedCat = Object.assign({}, cat, { subcategories: subs, subIcons: nextSubIcons });
   catStore.put(updatedCat);
 
   if (oldName !== newName) {
