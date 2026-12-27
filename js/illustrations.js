@@ -668,7 +668,7 @@ export const SUBCATEGORY_ICONS = {
     '<text x="12" y="16" font-family="system-ui, sans-serif" font-size="10" font-weight="700" fill="#e65100" text-anchor="middle">₴</text>'
   ),
   star: wrapSubIcon(
-    '<path d="M12 2.5l2.9 6.2 6.8.8-5 4.700 1.300 6.700L12 17.5 6 20.9l1.300-6.700-5-4.700 6.8-.8z" fill="#ffc107" stroke="#ff8f00" stroke-width="1" stroke-linejoin="round"/>'
+    '<path d="M12 2.5l2.9 6.2 6.8.8-5 4.7 1.3 6.7L12 17.5 6 20.9l1.3-6.7-5-4.7 6.8-.8z" fill="#ffc107" stroke="#ff8f00" stroke-width="1" stroke-linejoin="round"/>'
   )
 };
 
@@ -718,3 +718,137 @@ export function getSubcategoryIconSvg(category, subName) {
   if (!map || typeof map !== 'object' || !subName) return '';
   return getSubcategoryIconSvgByKey(map[subName]);
 }
+
+/* ==================== ДОДАТКОВІ ІКОНКИ ПІДКАТЕГОРІЙ (їжа та напої) ==================== */
+
+Object.assign(SUBCATEGORY_ICONS, {
+  water: wrapSubIcon(
+    '<path d="M12 2.5C9 7 5.5 10.5 5.5 14.5a6.5 6.5 0 0 0 13 0C18.5 10.5 15 7 12 2.5z" fill="#29b6f6"/>' +
+    '<path d="M8.5 14.5a3.5 3.5 0 0 0 3 3.4" stroke="#e1f5fe" stroke-width="1.6" stroke-linecap="round"/><path d="M12 2.5C9 7 5.5 10.5 5.5 14.5" stroke="#0288d1" stroke-width="1" fill="none"/>'
+  ),
+  energy: wrapSubIcon(
+    '<rect x="6" y="3.5" width="12" height="17.5" rx="2.5" fill="#1e88e5"/><rect x="6" y="3.5" width="12" height="3" rx="1.5" fill="#b0bec5"/>' +
+    '<path d="M13 8l-4.5 6h3L10.5 19l5-7h-3.2z" fill="#ffeb3b"/><rect x="6" y="19" width="12" height="2" rx="1" fill="#0d47a1"/>'
+  ),
+  yogurt: wrapSubIcon(
+    '<path d="M5 8h14l-1.6 12.5a1.5 1.5 0 0 1-1.5 1.3H8.1a1.5 1.5 0 0 1-1.5-1.3z" fill="#f8bbd0"/><path d="M5 8h14l-.4 3H5.4z" fill="#ec407a"/>' +
+    '<rect x="4" y="5.5" width="16" height="3" rx="1.5" fill="#e0e0e0"/><circle cx="12" cy="15.5" r="2.2" fill="#fff"/><path d="M12 14.3v2.4M10.8 15.5h2.4" stroke="#ec407a" stroke-width="1" stroke-linecap="round"/>'
+  ),
+  beans: wrapSubIcon(
+    '<g transform="rotate(-30 8 9)"><ellipse cx="8" cy="9" rx="4.5" ry="6" fill="#6d4c41"/><path d="M8 3.5c-2 2.5 2 5 0 11" stroke="#d7ccc8" stroke-width="1.3" stroke-linecap="round" fill="none"/></g>' +
+    '<g transform="rotate(35 16 15)"><ellipse cx="16" cy="15" rx="4.5" ry="6" fill="#8d6e63"/><path d="M16 9c-2 2.5 2 5 0 11" stroke="#efebe9" stroke-width="1.3" stroke-linecap="round" fill="none"/></g>'
+  ),
+  dried: wrapSubIcon(
+    '<ellipse cx="8.5" cy="9" rx="5" ry="3.8" transform="rotate(-20 8.5 9)" fill="#ff8f00"/><ellipse cx="15.5" cy="14.5" rx="5" ry="3.8" transform="rotate(25 15.5 14.5)" fill="#8e24aa"/>' +
+    '<path d="M5 8.5c2-1.5 5-1.5 7 0" stroke="#ffca28" stroke-width="1.2" stroke-linecap="round" fill="none"/><path d="M12.5 14c2-1 5-.5 6.5 1" stroke="#ce93d8" stroke-width="1.2" stroke-linecap="round" fill="none"/>'
+  ),
+  milk: wrapSubIcon(
+    '<path d="M8 3h8l1 4v12.5a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 19.5V7z" fill="#fff" stroke="#90a4ae" stroke-width="1.2"/>' +
+    '<path d="M7 7h10l-1-4H8z" fill="#42a5f5"/><rect x="9" y="11" width="6" height="5" rx="1" fill="#42a5f5"/><circle cx="12" cy="13.5" r="1.2" fill="#fff"/>'
+  ),
+  juice: wrapSubIcon(
+    '<path d="M6 8h12l-1.5 12.5a1.5 1.5 0 0 1-1.5 1.3H9a1.5 1.5 0 0 1-1.5-1.3z" fill="#ff9800"/><path d="M6 8h12l-.3 2.5H6.3z" fill="#ffb74d"/>' +
+    '<path d="M13 8V3.5l3-1" stroke="#e53935" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="15.5" r="2.4" fill="#fff59d"/>'
+  ),
+  egg: wrapSubIcon(
+    '<path d="M12 2.5c-4 0-7 6.5-7 11a7 7 0 0 0 14 0c0-4.5-3-11-7-11z" fill="#fff8e1" stroke="#ffb74d" stroke-width="1.3"/><path d="M8.5 14a3.5 3.5 0 0 0 2.5 3.2" stroke="#ffe0b2" stroke-width="1.5" stroke-linecap="round"/>'
+  ),
+  cheese: wrapSubIcon(
+    '<path d="M2.5 10L14 4l7.5 4v10.5H2.5z" fill="#ffca28"/><path d="M2.5 10L14 4l7.5 4-11 5.5z" fill="#ffe082"/>' +
+    '<circle cx="9" cy="16" r="1.6" fill="#f9a825"/><circle cx="15.5" cy="15" r="1.1" fill="#f9a825"/><circle cx="18.5" cy="12.5" r=".9" fill="#f9a825"/>'
+  ),
+  candy: wrapSubIcon(
+    '<path d="M3 8l4 3-.5 2L3 16zM21 8l-4 3 .5 2L21 16z" fill="#f48fb1"/><circle cx="12" cy="12" r="5.5" fill="#e91e63"/>' +
+    '<path d="M8.5 9.5c2-1.5 5-1.5 7 1M8 13c2.5-1 5.5-.5 8 1.5" stroke="#fff" stroke-width="1.4" stroke-linecap="round" fill="none"/>'
+  ),
+  icecream: wrapSubIcon(
+    '<path d="M7 11h10l-5 11z" fill="#ffb74d"/><path d="M9.5 13.5l2 4.5M12.5 12.5l-1.5 4M14.5 14.5l-1.5 3.8" stroke="#e65100" stroke-width="1" stroke-linecap="round"/>' +
+    '<circle cx="12" cy="8" r="4.5" fill="#f48fb1"/><circle cx="9" cy="10" r="3" fill="#ffe0b2"/><circle cx="15" cy="10" r="3" fill="#a5d6a7"/><circle cx="12" cy="3.5" r="1.2" fill="#e53935"/>'
+  ),
+  pizza: wrapSubIcon(
+    '<path d="M12 22L3 6.5a18 18 0 0 1 18 0z" fill="#ffca28"/><path d="M3 6.5a18 18 0 0 1 18 0l-.8 1.4a16.4 16.4 0 0 0-16.4 0z" fill="#e0a030"/>' +
+    '<circle cx="10" cy="10.5" r="1.8" fill="#e53935"/><circle cx="14.5" cy="12" r="1.6" fill="#e53935"/><circle cx="12" cy="16" r="1.4" fill="#e53935"/>'
+  ),
+  burger: wrapSubIcon(
+    '<path d="M3.5 11a8.5 7 0 0 1 17 0z" fill="#f9a825"/><rect x="3" y="12" width="18" height="2.5" rx="1.2" fill="#6d4c41"/><path d="M3 14.5c2 2 3 .5 4.5 1.5s2.5-.5 4.5.5 3-.5 4.5-.5 2.5.5 4.5-1.5z" fill="#66bb6a"/>' +
+    '<path d="M3.5 17h17a1 1 0 0 1 0 1 3 3 0 0 1-3 3h-11a3 3 0 0 1-3-3 1 1 0 0 1 0-1z" fill="#ffb74d"/><circle cx="9" cy="8" r=".7" fill="#fff8e1"/><circle cx="13" cy="6.5" r=".7" fill="#fff8e1"/><circle cx="16" cy="8.5" r=".7" fill="#fff8e1"/>'
+  ),
+  beer: wrapSubIcon(
+    '<path d="M16 8h2.5a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H16" stroke="#90a4ae" stroke-width="1.8" fill="none"/><path d="M5 8h11v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z" fill="#ffb300"/>' +
+    '<path d="M4.5 8.5a2.5 2.5 0 0 1 2-3.5 2.5 2.5 0 0 1 4-1 2.5 2.5 0 0 1 4.5 1.5 2 2 0 0 1 1.5 3z" fill="#fff"/><path d="M8.5 11.5v6M12 11.5v6" stroke="#ffe082" stroke-width="1.2" stroke-linecap="round"/>'
+  ),
+  wine: wrapSubIcon(
+    '<path d="M7 3h10c.5 5-1 9-5 9s-5.5-4-5-9z" fill="#fff" stroke="#b0bec5" stroke-width="1.2"/><path d="M7.2 7h9.6c-.2 3.5-1.8 5-4.8 5s-4.6-1.5-4.8-5z" fill="#b71c1c"/>' +
+    '<path d="M12 12v8M8 21h8" stroke="#78909c" stroke-width="1.8" stroke-linecap="round"/>'
+  ),
+  tea: wrapSubIcon(
+    '<path d="M4 10h12v4a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z" fill="#66bb6a"/><path d="M16 11h1.5a2.5 2.5 0 0 1 0 5H16" stroke="#388e3c" stroke-width="1.8"/>' +
+    '<rect x="3" y="19.5" width="14" height="1.8" rx=".9" fill="#c8e6c9"/><path d="M10 10V5M10 5h4v2.5l-1 .5h-3" stroke="#8d6e63" stroke-width="1.2" fill="#fff59d" stroke-linejoin="round"/>'
+  ),
+  cake: wrapSubIcon(
+    '<rect x="4" y="11" width="16" height="9.5" rx="2" fill="#f8bbd0"/><path d="M4 13.5c2 2 3 .5 4 1.5s2.5-1 4 .5 3-1.5 4-.5 2.5 1 4-1v-2.5H4z" fill="#ec407a"/>' +
+    '<rect x="11" y="6.5" width="2" height="4.5" fill="#42a5f5"/><path d="M12 3c-1.5 1.5-1 3 0 3.5 1-.5 1.5-2 0-3.5z" fill="#ff9800"/>'
+  ),
+  salad: wrapSubIcon(
+    '<path d="M3 11h18a9 9 0 0 1-9 9 9 9 0 0 1-9-9z" fill="#fff" stroke="#b0bec5" stroke-width="1.2"/><path d="M5 11c0-3 2.5-5 4.5-4 1-2.5 4.5-2.5 5.5 0 2.5-1 4.5 1 4.5 4z" fill="#66bb6a"/>' +
+    '<circle cx="9" cy="9.5" r="1.8" fill="#e53935"/><circle cx="14.5" cy="8.5" r="1.5" fill="#fdd835"/>'
+  ),
+  nuts: wrapSubIcon(
+    '<ellipse cx="9" cy="13" rx="5.5" ry="7" transform="rotate(-25 9 13)" fill="#a1887f"/><path d="M5.5 8c3 2 4 6 3.5 10" stroke="#6d4c41" stroke-width="1.3" stroke-linecap="round" fill="none"/>' +
+    '<ellipse cx="16.5" cy="9" rx="4" ry="5.5" transform="rotate(25 16.5 9)" fill="#d7a86e"/><path d="M16.5 4.5v9" stroke="#8d6e63" stroke-width="1.2" stroke-linecap="round"/>'
+  ),
+  soda: wrapSubIcon(
+    '<path d="M7 7h10l-1.2 13a1.5 1.5 0 0 1-1.5 1.4H9.7a1.5 1.5 0 0 1-1.5-1.4z" fill="#e53935"/><rect x="6" y="5" width="12" height="2.5" rx="1.2" fill="#fff"/>' +
+    '<path d="M13 5V2.5l3.5-1" stroke="#78909c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 12.5h8v3.5H8z" fill="#fff" opacity=".9"/><circle cx="10" cy="14" r=".8" fill="#e53935"/><circle cx="14" cy="14" r=".8" fill="#e53935"/>'
+  ),
+  carrot: wrapSubIcon(
+    '<path d="M18 7L5 20.5a1 1 0 0 1-1.5-1.2L6 9.5A6 6 0 0 1 18 7z" fill="#fb8c00"/><path d="M8 12l2 .5M7 15.5l2.5.5M12 9l1.5 2" stroke="#e65100" stroke-width="1.2" stroke-linecap="round"/>' +
+    '<path d="M17 7c0-2.5 1-4 3-4.5M17 7c1-2 3-2.5 4.5-2M17 7c2 0 3.5 1 4 3" stroke="#43a047" stroke-width="1.8" stroke-linecap="round"/>'
+  ),
+  banana: wrapSubIcon(
+    '<path d="M4 6c0 9 5 15 16 14-1 1.5-4.5 3-8 2C6 20.5 2 14 4 6z" fill="#fdd835"/><path d="M4 6c1-1.5 2.5-2 3.5-1.5C7 12 11 17 20 18c0 1-.2 1.5-.5 2C9 21 3 14 4 6z" fill="#fbc02d"/><rect x="3" y="3.5" width="3.5" height="3" rx="1" fill="#6d4c41" transform="rotate(-20 4.7 5)"/>'
+  ),
+  cigarette: wrapSubIcon(
+    '<rect x="2" y="14" width="14" height="4" rx="1" fill="#fff" stroke="#b0bec5" stroke-width="1"/><rect x="16" y="14" width="5" height="4" rx="1" fill="#ff8f00"/>' +
+    '<path d="M14 11c0-2 2-2 2-4s-1-2-1-3.5M18 11c0-2 2-2 2-4" stroke="#b0bec5" stroke-width="1.4" stroke-linecap="round" fill="none"/>'
+  ),
+  car: wrapSubIcon(
+    '<path d="M3 16v-3l2.5-5h13L21 13v3z" fill="#ef5350"/><path d="M7 9h10l1.5 3.5h-13z" fill="#e3f2fd"/><rect x="2.5" y="14" width="19" height="4" rx="1.5" fill="#d32f2f"/>' +
+    '<circle cx="7.5" cy="18.5" r="2.2" fill="#37474f"/><circle cx="16.5" cy="18.5" r="2.2" fill="#37474f"/><circle cx="7.5" cy="18.5" r=".8" fill="#cfd8dc"/><circle cx="16.5" cy="18.5" r=".8" fill="#cfd8dc"/>'
+  ),
+  scissors: wrapSubIcon(
+    '<path d="M8 8l12 10M8 16L20 6" stroke="#90a4ae" stroke-width="2" stroke-linecap="round"/><circle cx="6" cy="7" r="3" fill="none" stroke="#e53935" stroke-width="2"/><circle cx="6" cy="17" r="3" fill="none" stroke="#e53935" stroke-width="2"/>'
+  ),
+  tag: wrapSubIcon(
+    '<path d="M3 12.5V4.5A1.5 1.5 0 0 1 4.5 3h8l8.5 8.5a1.5 1.5 0 0 1 0 2.1l-7.4 7.4a1.5 1.5 0 0 1-2.1 0z" fill="#26a69a"/><circle cx="8" cy="8" r="1.8" fill="#fff"/>'
+  )
+});
+
+SUBCATEGORY_ICON_OPTIONS.push(
+  { key: 'water', label: 'Вода' },
+  { key: 'energy', label: 'Енергетики' },
+  { key: 'yogurt', label: 'Йогурт' },
+  { key: 'beans', label: 'Кава (зерна)' },
+  { key: 'dried', label: 'Сухофрукти' },
+  { key: 'milk', label: 'Молоко' },
+  { key: 'juice', label: 'Сік' },
+  { key: 'egg', label: 'Яйця' },
+  { key: 'cheese', label: 'Сир' },
+  { key: 'candy', label: 'Цукерки' },
+  { key: 'icecream', label: 'Морозиво' },
+  { key: 'pizza', label: 'Піца' },
+  { key: 'burger', label: 'Фастфуд' },
+  { key: 'beer', label: 'Пиво' },
+  { key: 'wine', label: 'Вино' },
+  { key: 'tea', label: 'Чай' },
+  { key: 'cake', label: 'Десерти' },
+  { key: 'salad', label: 'Салат' },
+  { key: 'nuts', label: 'Горіхи' },
+  { key: 'soda', label: 'Газована вода' },
+  { key: 'carrot', label: 'Овочі' },
+  { key: 'banana', label: 'Банан' },
+  { key: 'cigarette', label: 'Сигарети' },
+  { key: 'car', label: 'Авто' },
+  { key: 'scissors', label: 'Перукарня' },
+  { key: 'tag', label: 'Інше' }
+);

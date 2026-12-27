@@ -40,7 +40,10 @@ import {
   getIllustrationSvgByKey,
   WALLET_ICON_OPTIONS,
   resolveWalletIconKey,
-  getWalletIconSvgByKey
+  getWalletIconSvgByKey,
+  SUBCATEGORY_ICON_OPTIONS,
+  getSubcategoryIconSvgByKey,
+  getSubcategoryIconSvg
 } from './illustrations.js';
 
 const TEST_DB_NAME = 'vmy_fin_test_db';
@@ -731,6 +734,56 @@ const tests = [
     await ExpenseDB.importBackup(backup, 'replace');
     const restored = await ExpenseDB.getSettings();
     assertEqual(restored.categoryGroups.length, 2, 'categoryGroups відновлено з бекапу');
+  }],
+  ['illustrations: усі 59 кольорових іконок підкатегорій рендеряться без id', () => {
+    assertEqual(SUBCATEGORY_ICON_OPTIONS.length, 59, '59 опцій іконок підкатегорій');
+    SUBCATEGORY_ICON_OPTIONS.forEach((opt) => {
+      const svg = getSubcategoryIconSvgByKey(opt.key);
+      assertTrue(svg.includes('<svg') && svg.includes('</svg>'), `валідний SVG для ${opt.key}`);
+      assertTrue(!/\bid="/.test(svg), `без id у ${opt.key}`);
+    });
+    assertTrue(
+      getSubcategoryIconSvg({ subIcons: { 'Вода': 'water' } }, 'Вода').includes('<svg'),
+      'getSubcategoryIconSvg повертає SVG для призначеної іконки'
+    );
+    assertEqual(
+      getSubcategoryIconSvg({ subIcons: { 'Вода': 'water' } }, 'Сік'),
+      '',
+      'непризначена підкатегорія повертає порожній рядок'
+    );
+  }],
+  ['db: subIcons зберігається, синхронізується при перейменуванні та очищується при видаленні підкатегорії', async () => {
+    await deleteTestDb();
+    await ExpenseDB.init(TEST_DB_NAME);
+    const catId = 'cat_subicons_test';
+    await ExpenseDB.saveCategory({
+      id: catId,
+      name: 'Напої тест',
+      subcategories: ['Вода', 'Сік'],
+      subIcons: { 'Вода': 'water', 'Сік': 'juice' }
+    });
+    await ExpenseDB.renameSubcategory(catId, 0, 'Мінеральна вода');
+    let cats = await ExpenseDB.getCategories();
+    let updated = cats.find((c) => c.id === catId);
+    assertEqual(updated.subIcons['Мінеральна вода'], 'water', 'subIcons перенесено на нову назву');
+    assertEqual(updated.subIcons['Вода'], undefined, 'стару назву видалено з subIcons');
+
+    await ExpenseDB.saveCategory({
+      id: catId,
+      name: 'Напої тест',
+      subcategories: ['Мінеральна вода'],
+      subIcons: updated.subIcons
+    });
+    cats = await ExpenseDB.getCategories();
+    updated = cats.find((c) => c.id === catId);
+    assertEqual(updated.subIcons['Сік'], undefined, 'іконку видаленої підкатегорії очищено');
+    assertEqual(updated.subIcons['Мінеральна вода'], 'water', 'іконка решти підкатегорій збережена');
+
+    const backup = await ExpenseDB.exportBackup();
+    await ExpenseDB.importBackup(backup, 'replace');
+    const restoredCats = await ExpenseDB.getCategories();
+    const restored = restoredCats.find((c) => c.id === catId);
+    assertEqual(restored.subIcons['Мінеральна вода'], 'water', 'subIcons відновлено з бекапу');
   }]
 ];
 

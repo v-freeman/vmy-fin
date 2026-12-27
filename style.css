@@ -3030,6 +3030,8 @@ html[data-locked="true"] .app-shell {
   border: 1px solid var(--border);
   border-radius: 10px;
   background-color: var(--bg);
+  max-height: 260px;
+  overflow-y: auto;
 }
 
 .sub-icon-pick-btn {
