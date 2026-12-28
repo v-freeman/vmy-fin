@@ -41,6 +41,9 @@ function renderCashflowCard(masked) {
     ? `Норма заощаджень: ${cf.savingsRatePct.toFixed(0)}%`
     : `Переказів за місяць: ${cf.transferCount}`;
 
+  const netPrefix = cf.netCents > 0 ? '+' : '';
+  const netClass = cf.netCents > 0 ? 'cashflow-cell__val--income' : '';
+
   card.innerHTML = `
     <span class="metric-card__label">Грошовий потік</span>
     <div class="cashflow-grid">
@@ -53,8 +56,8 @@ function renderCashflowCard(masked) {
         <span class="cashflow-cell__val">${escapeHtml(formatSensitiveMoney(cf.expenseCents, masked))}</span>
       </div>
       <div class="cashflow-cell">
-        <span class="cashflow-cell__label">Баланс</span>
-        <span class="cashflow-cell__val">${escapeHtml(formatSensitiveMoney(cf.netCents, masked))}</span>
+        <span class="cashflow-cell__label">Чистий потік</span>
+        <span class="cashflow-cell__val ${netClass}">${escapeHtml(netPrefix + formatSensitiveMoney(cf.netCents, masked))}</span>
       </div>
     </div>
     <span class="metric-card__meta">${escapeHtml(rateText)}</span>
