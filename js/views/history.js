@@ -1,3 +1,4 @@
+import { DEBT_ACTION_META } from '../constants.js';
 import {
   escapeHtml,
   formatMonthLabel,
@@ -29,7 +30,11 @@ function getActiveFilterLabel(filter) {
   if (filter.type === 'txType') {
     if (filter.txType === 'income') return 'Доходи';
     if (filter.txType === 'transfer') return 'Перекази';
+    if (filter.txType === 'debt') return 'Борги';
     return 'Витрати';
+  }
+  if (filter.type === 'debtPerson') {
+    return `Борг: ${filter.person || ''}`;
   }
   return '';
 }
@@ -38,7 +43,8 @@ function renderExpenseCardHtml(exp) {
   const txType = exp.type || 'expense';
   const isIncome = txType === 'income';
   const isTransfer = txType === 'transfer';
-  const isSplit = !isIncome && !isTransfer && exp.isSplit && exp.items.length > 1;
+  const isDebt = txType === 'debt';
+  const isSplit = !isIncome && !isTransfer && !isDebt && exp.isSplit && exp.items.length > 1;
   let bodyHtml = '';
 
   if (isIncome) {
@@ -62,6 +68,21 @@ function renderExpenseCardHtml(exp) {
           <div class="expense-card__sub">${escapeHtml(fromW)} → ${escapeHtml(toW)}</div>
         </div>
         <div class="expense-card__amount">⇄ ${escapeHtml(formatMoney(exp.amountCents))}</div>
+      </div>
+    `;
+  } else if (isDebt) {
+    const meta = DEBT_ACTION_META[exp.debtAction] || DEBT_ACTION_META.lend;
+    const person = exp.debtPerson || (exp.items[0] && exp.items[0].categoryName) || 'Борг';
+    const signPrefix = exp.skipWallet ? '' : (meta.walletInflow ? '+' : '−');
+    const amountCls = !exp.skipWallet && meta.walletInflow ? 'expense-card__amount--income' : '';
+    const subText = exp.skipWallet ? `${meta.label} · старий борг` : meta.label;
+    bodyHtml = `
+      <div class="expense-card__main">
+        <div class="expense-card__info">
+          <div class="expense-card__title">${escapeHtml(person)}</div>
+          <div class="expense-card__sub">${escapeHtml(subText)}</div>
+        </div>
+        <div class="expense-card__amount ${amountCls}">${escapeHtml(signPrefix + formatMoney(exp.amountCents))}</div>
       </div>
     `;
   } else if (isSplit) {
@@ -105,7 +126,13 @@ function renderExpenseCardHtml(exp) {
   const badges = [];
   if (isIncome) badges.push('<span class="badge badge--income">Дохід</span>');
   if (isTransfer) badges.push('<span class="badge badge--transfer">Переказ</span>');
-  if (!isTransfer && exp.wallet) {
+  if (isDebt) {
+    badges.push('<span class="badge badge--debt">Борг</span>');
+    if (exp.skipWallet) {
+      badges.push('<span class="badge">Без зміни картки</span>');
+    }
+  }
+  if (!isTransfer && !(isDebt && exp.skipWallet) && exp.wallet) {
     const wIcon = getWalletIconSvg(exp.wallet, state.settings.walletIcons);
     badges.push(`<span class="badge badge--wallet"><span class="inline-wallet-icon" aria-hidden="true">${wIcon}</span>${escapeHtml(exp.wallet)}</span>`);
   }
@@ -183,7 +210,7 @@ export function renderHistoryTab() {
   }
 
   const periodTotalCents = filtered.reduce((sum, e) => {
-    if (e.type === 'transfer' && !state.historyFilter) return sum;
+    if ((e.type === 'transfer' || e.type === 'debt') && !state.historyFilter) return sum;
     return sum + getMatchingExpenseCents(e, state.historyFilter);
   }, 0);
   summaryEl.hidden = false;
@@ -203,7 +230,7 @@ export function renderHistoryTab() {
   const html = [];
   groups.forEach((dayItems, dateIso) => {
     const dayExpenseCents = dayItems.reduce((sum, e) => {
-      if (e.type === 'income' || e.type === 'transfer') return sum;
+      if (e.type === 'income' || e.type === 'transfer' || e.type === 'debt') return sum;
       return sum + getMatchingExpenseCents(e, state.historyFilter);
     }, 0);
     const cardsHtml = dayItems.map((exp) => renderExpenseCardHtml(exp)).join('');

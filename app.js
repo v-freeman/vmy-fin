@@ -2,7 +2,7 @@
  * Основний модуль-координатор PWA-додатку «Витрати» (ES-модулі, Local-first).
  */
 import ExpenseDB from './js/db.js';
-import { HISTORY_PAGE_SIZE, PRIVACY_STORAGE_KEY, DEFAULT_FX_RATES } from './js/constants.js';
+import { HISTORY_PAGE_SIZE, PRIVACY_STORAGE_KEY, DEFAULT_FX_RATES, DEBT_ACTION_META } from './js/constants.js';
 import {
   getLocalTodayISO,
   getLocalDateWithOffset,
@@ -10,7 +10,7 @@ import {
   formatMoney,
   debounce
 } from './js/utils.js';
-import { state, getCategoryById, CHART_PALETTE } from './js/state.js';
+import { state, getCategoryById, normalizePersonKey, CHART_PALETTE } from './js/state.js';
 import {
   getResolvedTheme,
   applyTheme,
@@ -49,6 +49,12 @@ import {
   removeSplitPart,
   getActiveSplitPartIndexForCategory,
   setTxType,
+  setDebtAction,
+  selectDebtPerson,
+  handleDebtPersonInput,
+  fillDebtRemainingCents,
+  toggleDebtSkipWallet,
+  prefillDebtForm,
   cycleCurrency,
   handleTogglePopularTag,
   handleKeypadPress,
@@ -62,6 +68,7 @@ import {
   handleSaveExpense
 } from './js/views/input.js';
 import { renderHistoryTab } from './js/views/history.js';
+import { renderDebtsTab } from './js/views/debts.js';
 import {
   renderBudgetTab,
   saveTotalBudget,
@@ -119,12 +126,13 @@ async function togglePrivacyMask() {
   await ExpenseDB.saveSetting('privacyMask', state.settings.privacyMask);
   renderInputTab();
   renderHistoryTab();
+  renderDebtsTab();
   renderBudgetTab();
   renderReportTab();
 }
 
 function switchTab(tabName) {
-  const valid = ['input', 'history', 'budget', 'report'].includes(tabName) ? tabName : 'input';
+  const valid = ['input', 'history', 'debts', 'budget', 'report'].includes(tabName) ? tabName : 'input';
   state.activeTab = valid;
   document.querySelectorAll('.tab-view').forEach((section) => {
     const match = section.id === `view-${valid}`;
@@ -140,6 +148,7 @@ function switchTab(tabName) {
 
   if (valid === 'input') renderInputTab();
   if (valid === 'history') renderHistoryTab();
+  if (valid === 'debts') renderDebtsTab();
   if (valid === 'budget') renderBudgetTab();
   if (valid === 'report') renderReportTab();
   window.scrollTo({ top: 0 });
@@ -180,6 +189,7 @@ async function reloadAllData() {
   applyPrivacyUI();
   renderInputTab();
   renderHistoryTab();
+  renderDebtsTab();
   renderBudgetTab();
   renderReportTab();
 }
@@ -187,6 +197,7 @@ async function reloadAllData() {
 function rerenderDependentViews() {
   renderInputTab();
   renderHistoryTab();
+  renderDebtsTab();
   renderBudgetTab();
   renderReportTab();
 }
@@ -197,13 +208,16 @@ function promptDeleteExpense(id, triggerEl) {
   const exp = state.expenses.find((e) => e.id === id);
   if (!exp) return;
 
+  const debtMeta = exp.type === 'debt' ? (DEBT_ACTION_META[exp.debtAction] || DEBT_ACTION_META.lend) : null;
   const summaryLabel = exp.type === 'income'
     ? `Дохід: ${exp.incomeSource || 'Дохід'} (+${formatMoney(exp.amountCents)}) за ${exp.date}`
     : (exp.type === 'transfer'
       ? `Переказ ${exp.wallet} → ${exp.toWallet} (${formatMoney(exp.amountCents)}) за ${exp.date}`
-      : (exp.isSplit
-        ? `Спліт чека (${formatMoney(exp.amountCents)}) за ${exp.date}`
-        : `${(exp.items[0] && exp.items[0].categoryName) || 'Інше'} — ${formatMoney(exp.amountCents)} (${exp.date})`));
+      : (exp.type === 'debt'
+        ? `Борг (${debtMeta.label}): ${exp.debtPerson || '—'} — ${formatMoney(exp.amountCents)} за ${exp.date}`
+        : (exp.isSplit
+          ? `Спліт чека (${formatMoney(exp.amountCents)}) за ${exp.date}`
+          : `${(exp.items[0] && exp.items[0].categoryName) || 'Інше'} — ${formatMoney(exp.amountCents)} (${exp.date})`)));
 
   openConfirmModal({
     title: 'Видалити цей запис?',
@@ -520,6 +534,13 @@ function bindEvents() {
   document.getElementById('expenseDate').addEventListener('change', renderQuickDates);
   document.getElementById('expenseComment').addEventListener('input', renderPopularTags);
 
+  const debtPersonInput = document.getElementById('debtPersonInput');
+  if (debtPersonInput) {
+    debtPersonInput.addEventListener('input', (event) => {
+      handleDebtPersonInput(event.target.value);
+    });
+  }
+
   // Глобальна клавіатура (ігнорується, коли відкритий lockScreen)
   document.addEventListener('keydown', (event) => {
     const lockEl = document.getElementById('lockScreen');
@@ -573,10 +594,27 @@ function bindEvents() {
   document.getElementById('saveExpenseBtn').addEventListener('click', () => {
     handleSaveExpense(() => {
       renderHistoryTab();
+      renderDebtsTab();
       renderBudgetTab();
       renderReportTab();
     });
   });
+
+  // Пошук у вкладці «Борги»
+  const debouncedDebtsSearch = debounce((val) => {
+    state.debtsQuery = val;
+    renderDebtsTab();
+  }, 150);
+
+  const debtsSearchInput = document.getElementById('debtsSearchInput');
+  if (debtsSearchInput) {
+    debtsSearchInput.addEventListener('input', (event) => {
+      const val = event.target.value;
+      const clearBtn = document.getElementById('debtsSearchClearBtn');
+      if (clearBtn) clearBtn.hidden = !val;
+      debouncedDebtsSearch(val);
+    });
+  }
 
   // Пошук і фільтри історії
   const debouncedHistorySearch = debounce((val) => {
@@ -799,6 +837,31 @@ async function handleDelegatedSubmit(event) {
       return;
     }
 
+    case 'save-debt-person-rename': {
+      const oldName = form.dataset.oldName || '';
+      const input = form.querySelector('[data-rename-debt-input]');
+      const newName = input ? input.value.trim() : '';
+      if (!oldName || !newName) return;
+      try {
+        const res = await ExpenseDB.renameDebtPerson(oldName, newName);
+        const oldKey = normalizePersonKey(res.oldName);
+        const newKey = normalizePersonKey(res.newName);
+        if (state.openDebtPeople.has(oldKey)) {
+          state.openDebtPeople.delete(oldKey);
+          state.openDebtPeople.add(newKey);
+        }
+        if (normalizePersonKey(state.debtPerson) === oldKey) {
+          state.debtPerson = res.newName;
+        }
+        state.editingDebtPersonKey = null;
+        await reloadAllData();
+        showToast('Ім’я оновлено');
+      } catch (err) {
+        showToast(err && err.message ? err.message : 'Не вдалося перейменувати контакт.');
+      }
+      return;
+    }
+
     case 'save-wallet-rename': {
       const idx = Number(form.dataset.index);
       const input = document.getElementById(`editWalletInput_${idx}`);
@@ -951,6 +1014,111 @@ async function handleDelegatedAction(event) {
     case 'go-to-budget':
       switchTab('budget');
       return;
+
+    case 'go-to-debts':
+      switchTab('debts');
+      return;
+
+    case 'open-debt-input':
+      resetInputForm();
+      setTxType('debt');
+      switchTab('input');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+
+    case 'select-debt-action':
+      setDebtAction(el.dataset.debtAction);
+      return;
+
+    case 'select-debt-person':
+      selectDebtPerson(el.dataset.name);
+      return;
+
+    case 'fill-debt-remaining':
+      fillDebtRemainingCents(el.dataset.cents);
+      return;
+
+    case 'toggle-debt-skip-wallet':
+      toggleDebtSkipWallet();
+      return;
+
+    case 'set-debts-filter':
+      state.debtsFilter = el.dataset.filter || 'active';
+      renderDebtsTab();
+      return;
+
+    case 'clear-debts-search': {
+      state.debtsQuery = '';
+      const input = document.getElementById('debtsSearchInput');
+      if (input) {
+        input.value = '';
+        input.focus();
+      }
+      renderDebtsTab();
+      return;
+    }
+
+    case 'toggle-debt-person': {
+      const key = el.dataset.key;
+      if (!key) return;
+      if (state.openDebtPeople.has(key)) {
+        state.openDebtPeople.delete(key);
+        if (state.editingDebtPersonKey === key) state.editingDebtPersonKey = null;
+      } else {
+        state.openDebtPeople.add(key);
+      }
+      renderDebtsTab();
+      return;
+    }
+
+    case 'quick-debt-op':
+      prefillDebtForm({
+        person: el.dataset.person || '',
+        debtAction: el.dataset.debtAction || 'lend',
+        amountCents: Number(el.dataset.cents) || 0
+      });
+      switchTab('input');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+
+    case 'start-debt-person-rename': {
+      const key = el.dataset.key || '';
+      if (!key) return;
+      state.editingDebtPersonKey = key;
+      state.openDebtPeople.add(key);
+      renderDebtsTab();
+      requestAnimationFrame(() => {
+        const inp = document.querySelector('#debtsPeopleList [data-rename-debt-input]');
+        if (inp) {
+          inp.focus();
+          inp.select();
+        }
+      });
+      return;
+    }
+
+    case 'cancel-debt-person-rename':
+      state.editingDebtPersonKey = null;
+      renderDebtsTab();
+      return;
+
+    case 'delete-debt-contact': {
+      const name = el.dataset.name || '';
+      if (!name) return;
+      openConfirmModal({
+        title: `Видалити контакт «${name}»?`,
+        description: 'У цього контакту немає збережених операцій боргів.',
+        confirmLabel: 'Видалити',
+        triggerEl: el,
+        onConfirm: async () => {
+          await ExpenseDB.deleteDebtContact(name);
+          state.openDebtPeople.delete(normalizePersonKey(name));
+          await reloadAllData();
+          showToast('Контакт видалено');
+        }
+      });
+      return;
+    }
 
     case 'open-balance-modal':
       openQuickBalanceModal(el);
@@ -1175,6 +1343,7 @@ async function handleDelegatedAction(event) {
       await payRecurringItem(el.dataset.id, el.dataset.month, () => {
         renderInputTab();
         renderHistoryTab();
+        renderDebtsTab();
         renderReportTab();
       });
       return;
@@ -1349,6 +1518,9 @@ async function handleDelegatedAction(event) {
         state.historyFilter = { type: 'wallet', wallet: el.dataset.wallet || '' };
       } else if (type === 'date') {
         state.historyFilter = { type: 'date', date: el.dataset.date || '' };
+      } else if (type === 'debtPerson') {
+        state.historyAllMonths = true;
+        state.historyFilter = { type: 'debtPerson', person: el.dataset.person || '' };
       } else {
         state.historyFilter = null;
       }
@@ -1757,7 +1929,7 @@ function getInitialTabFromUrl() {
   try {
     const params = new URLSearchParams(window.location.search);
     const tab = params.get('tab');
-    if (tab && ['input', 'history', 'budget', 'report'].includes(tab)) {
+    if (tab && ['input', 'history', 'debts', 'budget', 'report'].includes(tab)) {
       return tab;
     }
   } catch (_err) {

@@ -57,6 +57,12 @@
       "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192" }]
     },
     {
+      "name": "Система боргів",
+      "short_name": "Борги",
+      "url": "./?tab=debts",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
       "name": "Бюджет місяця",
       "short_name": "Бюджет",
       "url": "./?tab=budget",

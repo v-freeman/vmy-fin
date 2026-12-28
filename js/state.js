@@ -30,6 +30,7 @@ export const state = {
     walletInitialBalances: {},
     walletIcons: {},
     categoryGroups: [],
+    debtContacts: [],
     quickTemplates: [],
     recurringItems: [],
     fxRates: { USD: DEFAULT_FX_RATES.USD, EUR: DEFAULT_FX_RATES.EUR },
@@ -39,7 +40,7 @@ export const state = {
   },
 
   // Форма вводу
-  txType: 'expense', // 'expense' | 'income' | 'transfer'
+  txType: 'expense', // 'expense' | 'income' | 'transfer' | 'debt'
   editingId: null,
   editingCreatedAt: null,
   expression: '0',
@@ -49,6 +50,9 @@ export const state = {
   selectedWallet: 'Картка',
   selectedIncomeSource: INCOME_SOURCES[0],
   transferToWallet: 'Готівка',
+  debtAction: 'lend', // 'lend' | 'repay_in' | 'borrow' | 'repay_out'
+  debtPerson: '',
+  debtSkipWallet: false,
 
   // Режим «Спліт чека»
   isSplit: false,
@@ -62,6 +66,12 @@ export const state = {
   historyQuery: '',
   historyVisibleLimit: HISTORY_PAGE_SIZE,
   historyFilter: null,
+
+  // Борги
+  debtsFilter: 'active', // 'active' | 'owed_to_me' | 'i_owe' | 'all'
+  debtsQuery: '',
+  openDebtPeople: new Set(),
+  editingDebtPersonKey: null,
 
   // Бюджет
   budgetMonth: getLocalMonthISO(),
@@ -91,9 +101,42 @@ export const state = {
   deferredInstallPrompt: null
 };
 
-/** Повертає true лише для записів витрат (ігнорує доходи та перекази) */
+/** Повертає true лише для записів витрат (ігнорує доходи, перекази та борги) */
 export function isExpenseRecord(exp) {
   return Boolean(exp && (!exp.type || exp.type === 'expense'));
+}
+
+/** Нормалізує ім'я контакту боргу для порівняння (без урахування регістру) */
+export function normalizePersonKey(name) {
+  return String(name || '').trim().toLowerCase();
+}
+
+/**
+ * Повертає зміну сальдо з людиною у копійках.
+ * Додатне значення збільшує суму, яку винні мені (або зменшує мій борг).
+ * Від'ємне значення зменшує суму, яку винні мені (або збільшує мій борг).
+ */
+export function getDebtPersonDeltaCents(exp) {
+  if (!exp || exp.type !== 'debt') return 0;
+  const amt = Math.round(Number(exp.amountCents) || 0);
+  if (exp.debtAction === 'repay_in' || exp.debtAction === 'borrow') {
+    return -amt;
+  }
+  return amt;
+}
+
+/** Повертає чистий вплив запису на загальний баланс рахунків у копійках */
+export function getRecordWalletNetDeltaCents(exp) {
+  if (!exp) return 0;
+  const amt = Math.round(Number(exp.amountCents) || 0);
+  const type = exp.type || 'expense';
+  if (type === 'income') return amt;
+  if (type === 'transfer') return 0;
+  if (type === 'debt') {
+    if (exp.skipWallet) return 0;
+    return exp.debtAction === 'repay_in' || exp.debtAction === 'borrow' ? amt : -amt;
+  }
+  return -amt;
 }
 
 /** Повертає об'єкт категорії за її id */
@@ -115,10 +158,18 @@ export function matchesHistoryFilter(exp, filter) {
   }
 
   if (filter.type === 'wallet') {
+    if (exp.type === 'debt' && exp.skipWallet) return false;
     const target = filter.wallet || '';
     return (
       (exp.wallet || '') === target ||
       (exp.type === 'transfer' && (exp.toWallet || '') === target)
+    );
+  }
+
+  if (filter.type === 'debtPerson') {
+    return (
+      exp.type === 'debt' &&
+      normalizePersonKey(exp.debtPerson) === normalizePersonKey(filter.person)
     );
   }
 
@@ -148,7 +199,13 @@ export function matchesHistoryFilter(exp, filter) {
  */
 export function getMatchingExpenseCents(exp, filter) {
   if (!exp) return 0;
-  if (!filter || filter.type === 'wallet' || filter.type === 'date' || filter.type === 'txType') {
+  if (
+    !filter ||
+    filter.type === 'wallet' ||
+    filter.type === 'date' ||
+    filter.type === 'txType' ||
+    filter.type === 'debtPerson'
+  ) {
     return Number(exp.amountCents) || 0;
   }
 
@@ -199,6 +256,8 @@ export function getFilteredHistoryExpenses(expenses = state.expenses, opts = sta
       exp.wallet || '',
       exp.toWallet || '',
       exp.incomeSource || '',
+      exp.debtPerson || '',
+      exp.type === 'debt' ? 'борг' : '',
       ...(exp.items || []).map((it) => `${it.categoryName || ''} ${it.subcategory || ''}`)
     ]
       .join(' ')
@@ -487,6 +546,10 @@ export function computeWalletBalances(expenses, settings) {
     const w = exp.wallet || '';
     const type = exp.type || 'expense';
 
+    if (type === 'debt' && exp.skipWallet) {
+      return;
+    }
+
     if (w && !Object.prototype.hasOwnProperty.call(balances, w)) {
       balances[w] = Math.round(Number(initMap[w]) || 0);
     }
@@ -503,6 +566,11 @@ export function computeWalletBalances(expenses, settings) {
       else unassignedBalanceCents -= amount;
       if (toW) balances[toW] += amount;
       else unassignedBalanceCents += amount;
+    } else if (type === 'debt') {
+      const isInflow = exp.debtAction === 'borrow' || exp.debtAction === 'repay_in';
+      const delta = isInflow ? amount : -amount;
+      if (w) balances[w] += delta;
+      else unassignedBalanceCents += delta;
     } else {
       if (w) balances[w] -= amount;
       else unassignedBalanceCents -= amount;
@@ -559,6 +627,7 @@ export function computeCashflowMetrics(expenses, monthIso) {
     const amount = Math.round(Number(exp.amountCents) || 0);
     if (exp.type === 'income') incomeCents += amount;
     else if (exp.type === 'transfer') transferCount += 1;
+    else if (exp.type === 'debt') return;
     else expenseCents += amount;
   });
 
@@ -750,4 +819,151 @@ export function computeGroupedCategoryBreakdown(monthExpenses, categories, categ
     }));
 
   return { sortedCats, sortedGroups };
+}
+
+/**
+ * Агрегує всі боргові операції та збережені контакти по людях.
+ * Повертає загальні суми «Мені винні», «Я винен», сальдо та список людей з історією.
+ */
+export function computeDebtOverview(expenses, debtContacts = []) {
+  const contactsMap = new Map();
+  (Array.isArray(debtContacts) ? debtContacts : []).forEach((name) => {
+    const clean = String(name || '').trim();
+    if (!clean) return;
+    const key = normalizePersonKey(clean);
+    if (!contactsMap.has(key)) {
+      contactsMap.set(key, clean);
+    }
+  });
+
+  const groups = new Map();
+  contactsMap.forEach((displayName, key) => {
+    groups.set(key, {
+      key,
+      person: displayName,
+      records: []
+    });
+  });
+
+  (Array.isArray(expenses) ? expenses : []).forEach((exp) => {
+    if (!exp || exp.type !== 'debt') return;
+    const rawName = String(
+      exp.debtPerson || (exp.items && exp.items[0] && exp.items[0].categoryName) || ''
+    ).trim();
+    if (!rawName) return;
+    const key = normalizePersonKey(rawName);
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        person: contactsMap.get(key) || rawName,
+        records: []
+      });
+    }
+    groups.get(key).records.push(exp);
+  });
+
+  let totalOwedToMeCents = 0;
+  let totalIOweCents = 0;
+  let owedToMeCount = 0;
+  let iOweCount = 0;
+  let settledCount = 0;
+
+  const people = Array.from(groups.values()).map((entry) => {
+    // Хронологічно від найстарішого до найновішого для точного циклу боргу
+    const ascRecords = entry.records.slice().sort((a, b) => {
+      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+      return (a.createdAt || 0) - (b.createdAt || 0);
+    });
+
+    let lentTotalCents = 0;
+    let repaidInTotalCents = 0;
+    let borrowedTotalCents = 0;
+    let repaidOutTotalCents = 0;
+    let runningNet = 0;
+    let cyclePrincipal = 0;
+
+    ascRecords.forEach((rec) => {
+      const amt = Math.round(Number(rec.amountCents) || 0);
+      if (rec.debtAction === 'lend') lentTotalCents += amt;
+      else if (rec.debtAction === 'repay_in') repaidInTotalCents += amt;
+      else if (rec.debtAction === 'borrow') borrowedTotalCents += amt;
+      else if (rec.debtAction === 'repay_out') repaidOutTotalCents += amt;
+
+      const prevNet = runningNet;
+      const nextNet = prevNet + getDebtPersonDeltaCents(rec);
+      if (nextNet === 0) {
+        cyclePrincipal = 0;
+      } else if (prevNet === 0 || (prevNet > 0 && nextNet < 0) || (prevNet < 0 && nextNet > 0)) {
+        cyclePrincipal = Math.abs(nextNet);
+      } else if (Math.abs(nextNet) > Math.abs(prevNet)) {
+        cyclePrincipal += Math.abs(nextNet) - Math.abs(prevNet);
+      }
+      runningNet = nextNet;
+    });
+
+    // Відображаємо найновіші зверху
+    const descRecords = ascRecords.slice().reverse();
+    const displayPerson = contactsMap.get(entry.key) ||
+      (descRecords[0] && String(descRecords[0].debtPerson || '').trim()) ||
+      entry.person;
+
+    const netCents = runningNet;
+    const absNetCents = Math.abs(netCents);
+    const cyclePrincipalCents = netCents === 0 ? 0 : Math.max(absNetCents, cyclePrincipal);
+    const cycleRepaidCents = cyclePrincipalCents > 0 ? cyclePrincipalCents - absNetCents : 0;
+    const cycleProgressPct = cyclePrincipalCents > 0
+      ? (cycleRepaidCents / cyclePrincipalCents) * 100
+      : (descRecords.length > 0 ? 100 : 0);
+
+    if (netCents > 0) {
+      totalOwedToMeCents += netCents;
+      owedToMeCount += 1;
+    } else if (netCents < 0) {
+      totalIOweCents += absNetCents;
+      iOweCount += 1;
+    } else if (descRecords.length > 0) {
+      settledCount += 1;
+    }
+
+    return {
+      key: entry.key,
+      person: displayPerson,
+      netCents,
+      absNetCents,
+      lentTotalCents,
+      repaidInTotalCents,
+      borrowedTotalCents,
+      repaidOutTotalCents,
+      cyclePrincipalCents,
+      cycleRepaidCents,
+      cycleProgressPct,
+      txCount: descRecords.length,
+      lastDate: descRecords[0] ? descRecords[0].date : '',
+      records: descRecords
+    };
+  });
+
+  people.sort((a, b) => {
+    const aActive = a.netCents !== 0;
+    const bActive = b.netCents !== 0;
+    if (aActive !== bActive) return aActive ? -1 : 1;
+    if (aActive && bActive && a.absNetCents !== b.absNetCents) {
+      return b.absNetCents - a.absNetCents;
+    }
+    if (a.lastDate !== b.lastDate) {
+      return a.lastDate < b.lastDate ? 1 : -1;
+    }
+    return a.person.localeCompare(b.person, 'uk');
+  });
+
+  return {
+    totalOwedToMeCents,
+    totalIOweCents,
+    netDebtBalanceCents: totalOwedToMeCents - totalIOweCents,
+    owedToMeCount,
+    iOweCount,
+    activeCount: owedToMeCount + iOweCount,
+    settledCount,
+    people
+  };
 }

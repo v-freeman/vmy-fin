@@ -16,6 +16,7 @@ import {
   computeMonthComparison,
   computeFullBudgetOverview,
   computeWalletBalances,
+  computeDebtOverview,
   computeCashflowMetrics,
   computeDailySpendingSeries,
   computeSixMonthTrend,
@@ -375,6 +376,43 @@ function renderWalletsReport(monthExpenses, monthTotalCents, masked) {
     .join('');
 }
 
+function renderDebtsReportSection(masked) {
+  const section = document.getElementById('reportDebtsSection');
+  if (!section) return;
+
+  const overview = computeDebtOverview(state.expenses, state.settings.debtContacts);
+  if (overview.activeCount === 0) {
+    section.hidden = true;
+    section.innerHTML = '';
+    return;
+  }
+
+  section.hidden = false;
+  section.innerHTML = `
+    <div class="section-row section-row--center">
+      <h2 class="section-title">Активні борги</h2>
+      <span class="field-hint">${overview.activeCount} люд.</span>
+    </div>
+    <article class="metric-card cashflow-card">
+      <div class="cashflow-grid">
+        <div class="cashflow-cell">
+          <span class="cashflow-cell__label">Мені винні</span>
+          <span class="cashflow-cell__val cashflow-cell__val--income">+${escapeHtml(formatSensitiveMoney(overview.totalOwedToMeCents, masked))}</span>
+        </div>
+        <div class="cashflow-cell">
+          <span class="cashflow-cell__label">Я винен</span>
+          <span class="cashflow-cell__val ${overview.totalIOweCents > 0 ? 'debt-val--owe' : ''}">${escapeHtml(overview.totalIOweCents > 0 ? `−${formatSensitiveMoney(overview.totalIOweCents, masked)}` : formatSensitiveMoney(0, masked))}</span>
+        </div>
+        <div class="cashflow-cell">
+          <span class="cashflow-cell__label">Сальдо</span>
+          <span class="cashflow-cell__val">${escapeHtml((overview.netDebtBalanceCents > 0 ? '+' : '') + formatSensitiveMoney(overview.netDebtBalanceCents, masked))}</span>
+        </div>
+      </div>
+      <button type="button" class="btn btn--outline btn--compact btn--block" data-action="go-to-debts">Відкрити «Борги» →</button>
+    </article>
+  `;
+}
+
 function renderBackupStatusBar() {
   const bar = document.getElementById('backupStatusBar');
   if (!bar) return;
@@ -549,6 +587,7 @@ export function renderReportTab() {
   renderBudgetCard(budgetOverview, masked);
   renderDailyChart(budgetOverview);
   renderWalletsReport(monthExpenses, comp.monthTotalCents, masked);
+  renderDebtsReportSection(masked);
   renderTrendChart(masked);
   renderTagAnalytics(masked);
   renderTopExpenses(monthExpenses, masked);

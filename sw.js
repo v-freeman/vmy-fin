@@ -4,7 +4,7 @@
  * Service Worker для офлайн-кешування App Shell (Local-first).
  * При оновленні файлів змініть версію CACHE_NAME.
  */
-const CACHE_NAME = 'vmy-fin-v11';
+const CACHE_NAME = 'vmy-fin-v12';
 
 const ASSETS = [
   './',
@@ -22,6 +22,7 @@ const ASSETS = [
   './js/ui.js',
   './js/views/input.js',
   './js/views/history.js',
+  './js/views/debts.js',
   './js/views/budget.js',
   './js/views/report.js',
   './js/views/settings.js',

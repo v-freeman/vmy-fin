@@ -24,6 +24,35 @@ export const INCOME_SOURCES = [
   'Інший дохід'
 ];
 
+export const DEBT_ACTIONS = ['lend', 'repay_in', 'borrow', 'repay_out'];
+
+export const DEBT_ACTION_META = {
+  lend: {
+    label: 'Я дав у борг',
+    shortLabel: 'Дав у борг',
+    walletInflow: false,
+    personDeltaSign: 1
+  },
+  repay_in: {
+    label: 'Мені повернули',
+    shortLabel: 'Повернули мені',
+    walletInflow: true,
+    personDeltaSign: -1
+  },
+  borrow: {
+    label: 'Я взяв у борг',
+    shortLabel: 'Взяв у борг',
+    walletInflow: true,
+    personDeltaSign: -1
+  },
+  repay_out: {
+    label: 'Я повернув',
+    shortLabel: 'Я повернув',
+    walletInflow: false,
+    personDeltaSign: 1
+  }
+};
+
 export const SUPPORTED_CURRENCIES = ['UAH', 'USD', 'EUR'];
 
 export const CURRENCY_SYMBOLS = {

@@ -103,10 +103,11 @@
         <div id="pendingRecurringBanner" class="pending-rec-banner" hidden></div>
 
         <!-- Перемикач типу операції -->
-        <div class="segmented-control" id="txTypeSegmented" role="group" aria-label="Тип операції">
+        <div class="segmented-control segmented-control--4" id="txTypeSegmented" role="group" aria-label="Тип операції">
           <button type="button" class="seg-btn seg-btn--sm is-active" data-action="set-tx-type" data-type="expense">Витрата</button>
           <button type="button" class="seg-btn seg-btn--sm" data-action="set-tx-type" data-type="income">Дохід</button>
           <button type="button" class="seg-btn seg-btn--sm" data-action="set-tx-type" data-type="transfer">Переказ</button>
+          <button type="button" class="seg-btn seg-btn--sm" data-action="set-tx-type" data-type="debt">Борг</button>
         </div>
 
         <!-- Швидкі шаблони -->
@@ -261,9 +262,65 @@
           </div>
         </section>
 
-        <!-- Рахунок / гаманець (витрата / дохід) -->
+        <!-- Параметри боргу -->
+        <section id="debtSection" class="form-section" hidden aria-label="Операція з боргом">
+          <div class="field-group">
+            <span class="field-label">Дія з боргом</span>
+            <div id="debtActionGrid" class="debt-action-grid" role="group" aria-label="Напрямок боргу">
+              <button type="button" class="debt-action-btn is-active" data-action="select-debt-action" data-debt-action="lend">
+                <span class="debt-action-btn__title">↗ Я дав у борг</span>
+                <span class="debt-action-btn__sub">Мені будуть винні</span>
+              </button>
+              <button type="button" class="debt-action-btn" data-action="select-debt-action" data-debt-action="repay_in">
+                <span class="debt-action-btn__title">↙ Мені повернули</span>
+                <span class="debt-action-btn__sub">Повернення на рахунок</span>
+              </button>
+              <button type="button" class="debt-action-btn" data-action="select-debt-action" data-debt-action="borrow">
+                <span class="debt-action-btn__title">↙ Я взяв у борг</span>
+                <span class="debt-action-btn__sub">Я буду винен</span>
+              </button>
+              <button type="button" class="debt-action-btn" data-action="select-debt-action" data-debt-action="repay_out">
+                <span class="debt-action-btn__title">↗ Я повернув</span>
+                <span class="debt-action-btn__sub">Віддаю свій борг</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <div class="section-row section-row--center">
+              <label class="field-label" for="debtPersonInput" id="debtPersonLabel">Кому дав у борг</label>
+              <button type="button" id="debtFillRemainingBtn" class="link-btn" data-action="fill-debt-remaining" hidden></button>
+            </div>
+            <input
+              type="text"
+              id="debtPersonInput"
+              class="text-input"
+              maxlength="50"
+              placeholder="Ім'я людини (напр. Тарас)"
+              autocomplete="off"
+            >
+            <div id="debtPeopleChips" class="subcategory-grid" hidden aria-label="Швидкий вибір людини"></div>
+            <div id="debtPersonBalanceHint" class="debt-live-hint" hidden aria-live="polite"></div>
+          </div>
+
+          <button
+            type="button"
+            id="debtSkipWalletBtn"
+            class="debt-skip-btn"
+            data-action="toggle-debt-skip-wallet"
+            aria-pressed="false"
+          >
+            <span class="debt-skip-btn__check" aria-hidden="true"></span>
+            <span class="debt-skip-btn__body">
+              <span class="debt-skip-btn__title">Старий борг (без зміни балансу картки)</span>
+              <span class="debt-skip-btn__hint">Увімкніть, якщо борг виник раніше і поточний баланс карток уже фактичний</span>
+            </span>
+          </button>
+        </section>
+
+        <!-- Рахунок / гаманець (витрата / дохід / борг) -->
         <section id="walletSection" class="form-section" aria-label="Рахунок або гаманець">
-          <span class="field-label">Рахунок</span>
+          <span class="field-label" id="walletSectionLabel">Рахунок</span>
           <div id="walletGrid" class="wallet-grid"></div>
         </section>
 
@@ -339,6 +396,40 @@
 
         <div id="historySummary" class="history-summary" hidden></div>
         <div id="historyList" class="history-list"></div>
+      </section>
+
+      <!-- ==================== ВКЛАДКА: БОРГИ ==================== -->
+      <section id="view-debts" class="tab-view" hidden aria-label="Система боргів">
+        <article id="debtsSummaryCard" class="metric-card debts-summary-card"></article>
+
+        <div class="filter-panel">
+          <div class="segmented-control segmented-control--4" id="debtsFilterSegmented" role="group" aria-label="Фільтр боргів">
+            <button type="button" class="seg-btn seg-btn--sm is-active" data-action="set-debts-filter" data-filter="active">Активні</button>
+            <button type="button" class="seg-btn seg-btn--sm" data-action="set-debts-filter" data-filter="owed_to_me">Мені винні</button>
+            <button type="button" class="seg-btn seg-btn--sm" data-action="set-debts-filter" data-filter="i_owe">Я винен</button>
+            <button type="button" class="seg-btn seg-btn--sm" data-action="set-debts-filter" data-filter="all">Усі</button>
+          </div>
+          <div class="search-row">
+            <input
+              type="search"
+              id="debtsSearchInput"
+              class="text-input search-row__input"
+              placeholder="Пошук за ім'ям або коментарем..."
+              autocomplete="off"
+              aria-label="Пошук у боргах"
+            >
+            <button
+              type="button"
+              id="debtsSearchClearBtn"
+              class="search-clear-btn"
+              data-action="clear-debts-search"
+              aria-label="Очистити пошук боргів"
+              hidden
+            >✕</button>
+          </div>
+        </div>
+
+        <div id="debtsPeopleList" class="debts-people-list"></div>
       </section>
 
       <!-- ==================== ВКЛАДКА 3: БЮДЖЕТ ==================== -->
@@ -471,6 +562,9 @@
           <div id="reportWalletsList" class="report-categories"></div>
         </section>
 
+        <!-- Активні борги -->
+        <section id="reportDebtsSection" class="form-section" aria-label="Активні борги" hidden></section>
+
         <!-- Динаміка за 6 місяців -->
         <section id="reportTrendSection" class="form-section" aria-label="Динаміка за 6 місяців" hidden>
           <div class="section-row section-row--center">
@@ -528,7 +622,7 @@
       </section>
     </main>
 
-    <!-- Нижня навігація (4 вкладки) -->
+    <!-- Нижня навігація (5 вкладок) -->
     <nav class="bottom-nav" aria-label="Основна навігація">
       <button type="button" class="nav-btn is-active" data-tab="input" aria-current="page">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -547,6 +641,15 @@
           <line x1="3" y1="18" x2="3.01" y2="18"></line>
         </svg>
         <span>Історія</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="debts">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+          <circle cx="9" cy="7" r="4"></circle>
+          <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
+          <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+        </svg>
+        <span>Борги</span>
       </button>
       <button type="button" class="nav-btn" data-tab="budget">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

@@ -259,9 +259,17 @@ export function csvSafeCell(value, isNumeric = false) {
   return `"${str.replace(/"/g, '""')}"`;
 }
 
-function getTxTypeLabel(type) {
+function getTxTypeLabel(expOrType, debtAction) {
+  const type = typeof expOrType === 'object' && expOrType ? expOrType.type : expOrType;
+  const action = typeof expOrType === 'object' && expOrType ? expOrType.debtAction : debtAction;
   if (type === 'income') return 'Дохід';
   if (type === 'transfer') return 'Переказ';
+  if (type === 'debt') {
+    if (action === 'repay_in') return 'Борг: мені повернули';
+    if (action === 'borrow') return 'Борг: я взяв';
+    if (action === 'repay_out') return 'Борг: я повернув';
+    return 'Борг: я дав';
+  }
   return 'Витрата';
 }
 
@@ -281,10 +289,13 @@ export function buildCsvContent(expenses) {
   const rows = [headers.map((h) => csvSafeCell(h, false)).join(',')];
 
   (Array.isArray(expenses) ? expenses : []).forEach((exp) => {
-    const typeLabel = getTxTypeLabel(exp.type);
-    const walletCell = exp.type === 'transfer' && exp.toWallet
-      ? `${exp.wallet || ''} → ${exp.toWallet}`
-      : (exp.wallet || '');
+    const typeLabel = getTxTypeLabel(exp);
+    let walletCell = exp.wallet || '';
+    if (exp.type === 'transfer' && exp.toWallet) {
+      walletCell = `${exp.wallet || ''} → ${exp.toWallet}`;
+    } else if (exp.type === 'debt') {
+      walletCell = exp.skipWallet ? 'Старий борг (без рахунку)' : (exp.wallet || '');
+    }
     (exp.items || []).forEach((item) => {
       const amountStr = (item.amountCents / 100).toFixed(2);
       rows.push(

@@ -2,7 +2,7 @@
  * Модуль локального сховища даних на базі IndexedDB (ES-модуль + window.ExpenseDB).
  * DB_VERSION залишається 1 для повної зворотної сумісності з відкритими вкладками та v1-бекапами.
  */
-import { DEFAULT_FX_RATES, INCOME_SOURCES } from './constants.js';
+import { DEFAULT_FX_RATES, INCOME_SOURCES, DEBT_ACTIONS, DEBT_ACTION_META } from './constants.js';
 
 const DEFAULT_DB_NAME = 'vmy_fin_db';
 const DB_VERSION = 1;
@@ -86,6 +86,7 @@ const DEFAULT_SETTINGS = {
   walletInitialBalances: {},
   walletIcons: {},
   categoryGroups: [],
+  debtContacts: [],
   quickTemplates: [],
   recurringItems: [],
   fxRates: { USD: DEFAULT_FX_RATES.USD, EUR: DEFAULT_FX_RATES.EUR },
@@ -172,7 +173,7 @@ function sanitizeExpense(raw) {
   }
 
   const rawType = raw.type;
-  const type = rawType === 'income' || rawType === 'transfer' ? rawType : 'expense';
+  const type = rawType === 'income' || rawType === 'transfer' || rawType === 'debt' ? rawType : 'expense';
   const now = Date.now();
   const createdAt = Number.isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : now;
   const updatedAt = Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : now;
@@ -245,6 +246,53 @@ function sanitizeExpense(raw) {
       ],
       wallet,
       toWallet,
+      incomeSource: '',
+      comment,
+      currencyMeta,
+      recurringId: '',
+      createdAt,
+      updatedAt
+    };
+  }
+
+  if (type === 'debt') {
+    const cents = resolveRawCents(raw);
+    if (!Number.isFinite(cents) || cents <= 0) {
+      throw new Error('Сума боргу повинна бути більшою за 0.');
+    }
+    const debtAction = DEBT_ACTIONS.includes(raw.debtAction) ? raw.debtAction : 'lend';
+    const debtPerson = String(
+      raw.debtPerson || (raw.items && raw.items[0] && raw.items[0].categoryName) || ''
+    )
+      .trim()
+      .slice(0, 50);
+    if (!debtPerson) {
+      throw new Error("Вкажіть ім'я людини для боргу.");
+    }
+    const skipWallet = Boolean(raw.skipWallet);
+    const cleanWallet = skipWallet ? '' : wallet;
+    const actionLabel = DEBT_ACTION_META[debtAction].label;
+    return {
+      id,
+      type: 'debt',
+      debtAction,
+      debtPerson,
+      skipWallet,
+      date,
+      amountCents: cents,
+      amount: cents / 100,
+      isSplit: false,
+      items: [
+        {
+          categoryId: 'debt',
+          categoryName: debtPerson,
+          subcategory: actionLabel,
+          amountCents: cents,
+          amount: cents / 100
+        }
+      ],
+      wallet: cleanWallet,
+      toWallet: '',
       incomeSource: '',
       comment,
       currencyMeta,
@@ -456,6 +504,21 @@ function sanitizeCategoryGroups(rawList) {
     .filter(Boolean);
 }
 
+function sanitizeDebtContacts(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const seen = new Set();
+  const out = [];
+  rawList.forEach((raw) => {
+    const clean = String(raw || '').trim().slice(0, 50);
+    if (!clean) return;
+    const low = clean.toLowerCase();
+    if (seen.has(low)) return;
+    seen.add(low);
+    out.push(clean);
+  });
+  return out;
+}
+
 function sanitizeQuickTemplates(rawList) {
   if (!Array.isArray(rawList)) return [];
   return rawList
@@ -582,6 +645,7 @@ function sanitizeSettings(raw) {
     walletInitialBalances: sanitizeWalletInitialBalances(src.walletInitialBalances),
     walletIcons: sanitizeWalletIcons(src.walletIcons),
     categoryGroups: sanitizeCategoryGroups(src.categoryGroups),
+    debtContacts: sanitizeDebtContacts(src.debtContacts),
     quickTemplates: sanitizeQuickTemplates(src.quickTemplates),
     recurringItems: sanitizeRecurringItems(src.recurringItems),
     fxRates: sanitizeFxRates(src.fxRates),
@@ -1144,6 +1208,84 @@ export async function renameIncomeSource(sourceIndex, rawNewName) {
 }
 
 /**
+ * Перейменовує контакт боргу та синхронізує debtContacts і всі записи type === 'debt'
+ * в одній транзакції IndexedDB.
+ */
+export async function renameDebtPerson(rawOldName, rawNewName) {
+  const oldName = String(rawOldName || '').trim().slice(0, 50);
+  const newName = String(rawNewName || '').trim().slice(0, 50);
+  if (!oldName || !newName) {
+    throw new Error("Ім'я контакту не може бути порожнім.");
+  }
+
+  const oldLower = oldName.toLowerCase();
+  const newLower = newName.toLowerCase();
+
+  const db = await ensureDb();
+  const tx = db.transaction([STORE_SETTINGS, STORE_EXPENSES], 'readwrite');
+  const setStore = tx.objectStore(STORE_SETTINGS);
+  const expStore = tx.objectStore(STORE_EXPENSES);
+
+  const contactsRow = await requestToPromise(setStore.get('debtContacts'));
+  const currentContacts = sanitizeDebtContacts(contactsRow && contactsRow.value);
+  const allExpenses = await requestToPromise(expStore.getAll());
+
+  if (oldLower !== newLower) {
+    const contactCollision = currentContacts.some((c) => c.toLowerCase() === newLower);
+    const expenseCollision = allExpenses.some(
+      (exp) => exp && exp.type === 'debt' && String(exp.debtPerson || '').trim().toLowerCase() === newLower
+    );
+    if (contactCollision || expenseCollision) {
+      tx.abort();
+      throw new Error("Людина з таким ім'ям уже існує.");
+    }
+  }
+
+  let replacedInContacts = false;
+  const updatedContacts = currentContacts.map((c) => {
+    if (c.toLowerCase() === oldLower) {
+      replacedInContacts = true;
+      return newName;
+    }
+    return c;
+  });
+  if (!replacedInContacts) {
+    updatedContacts.push(newName);
+  }
+  setStore.put({ key: 'debtContacts', value: sanitizeDebtContacts(updatedContacts) });
+
+  const now = Date.now();
+  allExpenses.forEach((exp) => {
+    if (!exp || exp.type !== 'debt') return;
+    if (String(exp.debtPerson || '').trim().toLowerCase() === oldLower) {
+      const nextExp = Object.assign({}, exp, { debtPerson: newName, updatedAt: now });
+      if (Array.isArray(exp.items) && exp.items[0]) {
+        nextExp.items = [Object.assign({}, exp.items[0], { categoryName: newName })];
+      }
+      expStore.put(nextExp);
+    }
+  });
+
+  await txDone(tx);
+  return { oldName, newName };
+}
+
+/** Видаляє контакт зі списку збережених контактів боргів */
+export async function deleteDebtContact(rawName) {
+  const targetLower = String(rawName || '').trim().toLowerCase();
+  if (!targetLower) return;
+
+  const db = await ensureDb();
+  const tx = db.transaction(STORE_SETTINGS, 'readwrite');
+  const setStore = tx.objectStore(STORE_SETTINGS);
+  const row = await requestToPromise(setStore.get('debtContacts'));
+  const currentContacts = sanitizeDebtContacts(row && row.value);
+  const nextContacts = currentContacts.filter((c) => c.toLowerCase() !== targetLower);
+  setStore.put({ key: 'debtContacts', value: nextContacts });
+  await txDone(tx);
+}
+
+/**
  * Формує повну резервну копію JSON.
  * Поле securityConfig НЕ експортується, щоб не розкривати PIN-хеш або біометричний ключ.
  */
@@ -1223,10 +1365,22 @@ export async function importBackup(payload, mode) {
     });
   } else {
     cleanCategories.forEach((cat) => catStore.put(cat));
+    const debtPeopleFromExpenses = cleanExpenses
+      .filter((e) => e && e.type === 'debt' && e.debtPerson)
+      .map((e) => e.debtPerson);
+    const mergedDebtContacts = sanitizeDebtContacts(
+      []
+        .concat(existingSettings.debtContacts || [])
+        .concat((cleanSettings && cleanSettings.debtContacts) || [])
+        .concat(debtPeopleFromExpenses)
+    );
     if (cleanSettings) {
+      cleanSettings.debtContacts = mergedDebtContacts;
       Object.keys(cleanSettings).forEach((key) => {
         setStore.put({ key, value: cloneSettingValue(cleanSettings[key]) });
       });
+    } else if (mergedDebtContacts.length > 0) {
+      setStore.put({ key: 'debtContacts', value: mergedDebtContacts });
     }
   }
 
@@ -1255,6 +1409,8 @@ const ExpenseDB = {
   saveBudgetConfig,
   renameWallet,
   renameIncomeSource,
+  renameDebtPerson,
+  deleteDebtContact,
   exportBackup,
   importBackup,
   generateId

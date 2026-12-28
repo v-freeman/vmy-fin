@@ -5,7 +5,9 @@ import {
   INCOME_SOURCES,
   SUPPORTED_CURRENCIES,
   CURRENCY_SYMBOLS,
-  DEFAULT_FX_RATES
+  DEFAULT_FX_RATES,
+  DEBT_ACTIONS,
+  DEBT_ACTION_META
 } from '../constants.js';
 import {
   escapeHtml,
@@ -31,6 +33,10 @@ import {
 import {
   state,
   getCategoryById,
+  normalizePersonKey,
+  getDebtPersonDeltaCents,
+  getRecordWalletNetDeltaCents,
+  computeDebtOverview,
   computeFullBudgetOverview,
   computeWalletBalances,
   computeAdjustedInitialBalances
@@ -119,7 +125,7 @@ export function getActiveSplitPartIndexForCategory() {
 }
 
 export function setTxType(type) {
-  const next = type === 'income' || type === 'transfer' ? type : 'expense';
+  const next = type === 'income' || type === 'transfer' || type === 'debt' ? type : 'expense';
   if (next !== 'expense' && state.isSplit) {
     exitSplitMode();
   }
@@ -132,6 +138,70 @@ export function setTxType(type) {
     }
   }
   renderInputTab();
+}
+
+export function setDebtAction(action) {
+  if (!DEBT_ACTIONS.includes(action)) return;
+  state.debtAction = action;
+  renderInputTab();
+}
+
+export function selectDebtPerson(name) {
+  const clean = String(name || '').trim().slice(0, 50);
+  state.debtPerson = clean;
+  const input = document.getElementById('debtPersonInput');
+  if (input) input.value = clean;
+  renderInputTab();
+}
+
+export function handleDebtPersonInput(rawVal) {
+  state.debtPerson = String(rawVal || '').slice(0, 50);
+  renderDebtPersonLiveWidgets(getCurrentDraftUahCents());
+}
+
+export function fillDebtRemainingCents(cents) {
+  const safe = Math.max(0, Math.round(Number(cents) || 0));
+  if (safe <= 0) return;
+  state.inputCurrency = 'UAH';
+  state.expression = centsToExpr(safe);
+  renderInputTab();
+}
+
+export function toggleDebtSkipWallet() {
+  state.debtSkipWallet = !state.debtSkipWallet;
+  renderInputTab();
+}
+
+export function prefillDebtForm({ person = '', debtAction = 'lend', amountCents = 0 } = {}) {
+  if (state.isSplit) {
+    exitSplitMode();
+  }
+  state.editingId = null;
+  state.editingCreatedAt = null;
+  state.txType = 'debt';
+  state.inputCurrency = 'UAH';
+  state.debtAction = DEBT_ACTIONS.includes(debtAction) ? debtAction : 'lend';
+  state.debtPerson = String(person || '').trim().slice(0, 50);
+  state.debtSkipWallet = false;
+  const safeCents = Math.max(0, Math.round(Number(amountCents) || 0));
+  state.expression = safeCents > 0 ? centsToExpr(safeCents) : '0';
+  const input = document.getElementById('debtPersonInput');
+  if (input) input.value = state.debtPerson;
+  const commentEl = document.getElementById('expenseComment');
+  if (commentEl) commentEl.value = '';
+  const dateEl = document.getElementById('expenseDate');
+  if (dateEl) dateEl.value = getLocalTodayISO();
+  renderInputTab();
+}
+
+function getCurrentDraftUahCents() {
+  if (state.isSplit) {
+    return Math.max(0, getSplitSummary().totalCents);
+  }
+  const ev = evaluateExpression(state.expression);
+  return ev.isValid && ev.totalCents > 0
+    ? convertCurrencyToUahCents(ev.totalCents, state.inputCurrency, state.settings.fxRates)
+    : 0;
 }
 
 export function cycleCurrency() {
@@ -162,34 +232,35 @@ export function renderInputBalanceCard() {
   const { balances, totalBalanceCents } = computeWalletBalances(state.expenses, state.settings);
   const masked = Boolean(state.settings.privacyMask);
 
-  let draftUahCents = 0;
-  if (state.isSplit) {
-    draftUahCents = Math.max(0, getSplitSummary().totalCents);
-  } else {
-    const ev = evaluateExpression(state.expression);
-    draftUahCents = ev.isValid && ev.totalCents > 0
-      ? convertCurrencyToUahCents(ev.totalCents, state.inputCurrency, state.settings.fxRates)
-      : 0;
-  }
+  const draftUahCents = getCurrentDraftUahCents();
 
   let projectedHtml = '';
   if (draftUahCents > 0 && state.txType !== 'transfer') {
-    let baseCents = totalBalanceCents;
-    if (state.editingId) {
-      const oldExp = state.expenses.find((e) => e.id === state.editingId);
-      if (oldExp) {
-        if (oldExp.type === 'income') {
-          baseCents -= Math.round(Number(oldExp.amountCents) || 0);
-        } else if (!oldExp.type || oldExp.type === 'expense') {
-          baseCents += Math.round(Number(oldExp.amountCents) || 0);
+    if (state.txType === 'debt' && state.debtSkipWallet) {
+      projectedHtml = '<span class="balance-hero__projected">Старий борг: баланс карток не зміниться</span>';
+    } else {
+      let baseCents = totalBalanceCents;
+      if (state.editingId) {
+        const oldExp = state.expenses.find((e) => e.id === state.editingId);
+        if (oldExp) {
+          baseCents -= getRecordWalletNetDeltaCents(oldExp);
         }
       }
+      if (state.txType === 'debt') {
+        const meta = DEBT_ACTION_META[state.debtAction] || DEBT_ACTION_META.lend;
+        const projectedCents = meta.walletInflow
+          ? baseCents + draftUahCents
+          : baseCents - draftUahCents;
+        const prefix = meta.walletInflow ? 'Після зарахування' : 'Після списання';
+        projectedHtml = `<span class="balance-hero__projected">${escapeHtml(`${prefix}: ${formatSensitiveMoney(projectedCents, masked)}`)}</span>`;
+      } else {
+        const projectedCents = state.txType === 'income'
+          ? baseCents + draftUahCents
+          : baseCents - draftUahCents;
+        const prefix = state.txType === 'income' ? 'Після доходу' : 'Після витрати';
+        projectedHtml = `<span class="balance-hero__projected">${escapeHtml(`${prefix}: ${formatSensitiveMoney(projectedCents, masked)}`)}</span>`;
+      }
     }
-    const projectedCents = state.txType === 'income'
-      ? baseCents + draftUahCents
-      : baseCents - draftUahCents;
-    const prefix = state.txType === 'income' ? 'Після доходу' : 'Після витрати';
-    projectedHtml = `<span class="balance-hero__projected">${escapeHtml(`${prefix}: ${formatSensitiveMoney(projectedCents, masked)}`)}</span>`;
   }
 
   let walletsHtml = '';
@@ -553,6 +624,7 @@ export function renderInputTab() {
   const isExpense = state.txType === 'expense';
   const isIncome = state.txType === 'income';
   const isTransfer = state.txType === 'transfer';
+  const isDebt = state.txType === 'debt';
 
   document.querySelectorAll('#txTypeSegmented .seg-btn').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.type === state.txType);
@@ -563,12 +635,23 @@ export function renderInputTab() {
     if (state.editingId) saveBtn.textContent = 'Оновити запис';
     else if (isIncome) saveBtn.textContent = 'Зберегти дохід';
     else if (isTransfer) saveBtn.textContent = 'Виконати переказ';
-    else saveBtn.textContent = 'Зберегти';
+    else if (isDebt) {
+      if (state.debtAction === 'repay_in') saveBtn.textContent = 'Записати повернення';
+      else if (state.debtAction === 'borrow') saveBtn.textContent = 'Записати отриманий борг';
+      else if (state.debtAction === 'repay_out') saveBtn.textContent = 'Записати повернення боргу';
+      else saveBtn.textContent = 'Записати видачу боргу';
+    } else saveBtn.textContent = 'Зберегти';
   }
   if (saveTplBtn) saveTplBtn.hidden = !isExpense || state.isSplit;
 
   if (amountLabel) {
-    amountLabel.textContent = isIncome ? 'Сума доходу' : (isTransfer ? 'Сума переказу' : 'Сума');
+    if (isIncome) amountLabel.textContent = 'Сума доходу';
+    else if (isTransfer) amountLabel.textContent = 'Сума переказу';
+    else if (isDebt) {
+      amountLabel.textContent = state.debtAction === 'repay_in' || state.debtAction === 'repay_out'
+        ? 'Сума повернення'
+        : 'Сума боргу';
+    } else amountLabel.textContent = 'Сума';
   }
   if (splitToggleBtn) {
     splitToggleBtn.hidden = !isExpense;
@@ -578,6 +661,7 @@ export function renderInputTab() {
   singleAmountBox.hidden = state.isSplit;
   splitContainer.hidden = !state.isSplit;
 
+  let uahCents = 0;
   if (!state.isSplit) {
     const ev = evaluateExpression(state.expression);
     document.getElementById('amountExpression').textContent = formatExpressionDisplay(state.expression);
@@ -593,7 +677,7 @@ export function renderInputTab() {
       previewEl.hidden = true;
     }
     renderFxBar(ev);
-    const uahCents = convertCurrencyToUahCents(
+    uahCents = convertCurrencyToUahCents(
       Math.max(0, ev.totalCents),
       state.inputCurrency,
       state.settings.fxRates
@@ -609,13 +693,28 @@ export function renderInputTab() {
   const subSection = document.getElementById('subcategorySection');
   const incSection = document.getElementById('incomeSourceSection');
   const trSection = document.getElementById('transferWalletsSection');
+  const debtSection = document.getElementById('debtSection');
   const walletSection = document.getElementById('walletSection');
+  const walletSectionLabel = document.getElementById('walletSectionLabel');
 
   if (catSection) catSection.hidden = !isExpense;
   if (subSection && !isExpense) subSection.hidden = true;
   if (incSection) incSection.hidden = !isIncome;
   if (trSection) trSection.hidden = !isTransfer;
-  if (walletSection) walletSection.hidden = isTransfer || !state.settings.walletsEnabled;
+  if (debtSection) debtSection.hidden = !isDebt;
+  if (walletSection) {
+    walletSection.hidden = isTransfer || !state.settings.walletsEnabled || (isDebt && state.debtSkipWallet);
+  }
+  if (walletSectionLabel) {
+    if (isDebt) {
+      if (state.debtAction === 'repay_in') walletSectionLabel.textContent = 'На яку картку / рахунок повернули';
+      else if (state.debtAction === 'borrow') walletSectionLabel.textContent = 'На який рахунок отримав';
+      else if (state.debtAction === 'repay_out') walletSectionLabel.textContent = 'З якого рахунку повернув';
+      else walletSectionLabel.textContent = 'З якого рахунку дав';
+    } else {
+      walletSectionLabel.textContent = 'Рахунок';
+    }
+  }
 
   renderInputBalanceCard();
   renderInputBudgetBar();
@@ -625,7 +724,8 @@ export function renderInputTab() {
   if (isExpense) renderCategoryAndSubcategory();
   if (isIncome) renderIncomeSources();
   if (isTransfer) renderTransferWallets();
-  if (!isTransfer) renderWallets();
+  if (isDebt) renderDebtSection(uahCents);
+  if (!isTransfer && !(isDebt && state.debtSkipWallet)) renderWallets();
 
   renderQuickDates();
   renderPopularTags();
@@ -852,11 +952,152 @@ function renderTransferWallets() {
   toGrid.innerHTML = wallets.map((w) => renderBtn(w, w === state.transferToWallet, 'select-transfer-to')).join('');
 }
 
+function renderDebtPersonLiveWidgets(draftUahCents) {
+  const chipsEl = document.getElementById('debtPeopleChips');
+  const fillBtn = document.getElementById('debtFillRemainingBtn');
+  const hintEl = document.getElementById('debtPersonBalanceHint');
+  const masked = Boolean(state.settings.privacyMask);
+  const overview = computeDebtOverview(state.expenses, state.settings.debtContacts);
+  const action = DEBT_ACTIONS.includes(state.debtAction) ? state.debtAction : 'lend';
+  const selectedKey = normalizePersonKey(state.debtPerson);
+
+  if (chipsEl) {
+    const prioritized = overview.people.slice().sort((a, b) => {
+      const aMatch = (action === 'repay_in' && a.netCents > 0) || (action === 'repay_out' && a.netCents < 0);
+      const bMatch = (action === 'repay_in' && b.netCents > 0) || (action === 'repay_out' && b.netCents < 0);
+      if (aMatch !== bMatch) return aMatch ? -1 : 1;
+      const aActive = a.netCents !== 0;
+      const bActive = b.netCents !== 0;
+      if (aActive !== bActive) return aActive ? -1 : 1;
+      return b.absNetCents - a.absNetCents;
+    }).slice(0, 12);
+
+    if (prioritized.length === 0) {
+      chipsEl.hidden = true;
+      chipsEl.innerHTML = '';
+    } else {
+      chipsEl.hidden = false;
+      chipsEl.innerHTML = prioritized
+        .map((p) => {
+          const isSelected = Boolean(selectedKey && p.key === selectedKey);
+          const amtText = p.netCents > 0
+            ? ` · +${formatSensitiveMoney(p.netCents, masked)}`
+            : (p.netCents < 0 ? ` · −${formatSensitiveMoney(Math.abs(p.netCents), masked)}` : '');
+          return `
+            <button
+              type="button"
+              class="chip-btn ${isSelected ? 'is-selected' : ''}"
+              data-action="select-debt-person"
+              data-name="${escapeHtml(p.person)}"
+              aria-pressed="${isSelected ? 'true' : 'false'}"
+            >${escapeHtml(p.person + amtText)}</button>
+          `;
+        })
+        .join('');
+    }
+  }
+
+  let baseNetCents = 0;
+  let matchedPerson = null;
+  if (selectedKey) {
+    matchedPerson = overview.people.find((p) => p.key === selectedKey) || null;
+    baseNetCents = matchedPerson ? matchedPerson.netCents : 0;
+    if (state.editingId) {
+      const oldExp = state.expenses.find((e) => e.id === state.editingId);
+      if (oldExp && oldExp.type === 'debt' && normalizePersonKey(oldExp.debtPerson) === selectedKey) {
+        baseNetCents -= getDebtPersonDeltaCents(oldExp);
+      }
+    }
+  }
+
+  if (fillBtn) {
+    if (selectedKey && action === 'repay_in' && baseNetCents > 0) {
+      fillBtn.hidden = false;
+      fillBtn.dataset.cents = String(baseNetCents);
+      fillBtn.textContent = `Увесь борг: ${formatSensitiveMoney(baseNetCents, masked)}`;
+    } else if (selectedKey && action === 'repay_out' && baseNetCents < 0) {
+      const oweAbs = Math.abs(baseNetCents);
+      fillBtn.hidden = false;
+      fillBtn.dataset.cents = String(oweAbs);
+      fillBtn.textContent = `Увесь борг: ${formatSensitiveMoney(oweAbs, masked)}`;
+    } else {
+      fillBtn.hidden = true;
+      fillBtn.textContent = '';
+      delete fillBtn.dataset.cents;
+    }
+  }
+
+  if (hintEl) {
+    if (!selectedKey) {
+      hintEl.hidden = true;
+      hintEl.textContent = '';
+      return;
+    }
+
+    const formatSaldo = (cents) => {
+      if (cents === 0) return 'розрахувались (0 ₴)';
+      if (cents > 0) return `винен мені: ${formatSensitiveMoney(cents, masked)}`;
+      return `я винен: ${formatSensitiveMoney(Math.abs(cents), masked)}`;
+    };
+
+    const meta = DEBT_ACTION_META[action] || DEBT_ACTION_META.lend;
+    const parts = [];
+    if (matchedPerson || baseNetCents !== 0) {
+      parts.push(`Зараз ${formatSaldo(baseNetCents)}`);
+    } else {
+      parts.push('Новий контакт для боргів');
+    }
+
+    if (draftUahCents > 0) {
+      const projectedNet = baseNetCents + meta.personDeltaSign * draftUahCents;
+      if (projectedNet === 0) {
+        parts.push('Після операції: борг буде закрито (0 ₴) ✓');
+      } else {
+        parts.push(`Після операції ${formatSaldo(projectedNet)}`);
+      }
+    }
+
+    hintEl.hidden = false;
+    hintEl.textContent = parts.join(' → ');
+  }
+}
+
+function renderDebtSection(draftUahCents) {
+  const action = DEBT_ACTIONS.includes(state.debtAction) ? state.debtAction : 'lend';
+  document.querySelectorAll('#debtActionGrid .debt-action-btn').forEach((btn) => {
+    const isSelected = btn.dataset.debtAction === action;
+    btn.classList.toggle('is-active', isSelected);
+    btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+  });
+
+  const personLabel = document.getElementById('debtPersonLabel');
+  if (personLabel) {
+    if (action === 'repay_in') personLabel.textContent = 'Хто повернув борг';
+    else if (action === 'borrow') personLabel.textContent = 'У кого взяв у борг';
+    else if (action === 'repay_out') personLabel.textContent = 'Кому повернув борг';
+    else personLabel.textContent = 'Кому дав у борг';
+  }
+
+  const personInput = document.getElementById('debtPersonInput');
+  if (personInput && document.activeElement !== personInput) {
+    personInput.value = state.debtPerson || '';
+  }
+
+  const skipBtn = document.getElementById('debtSkipWalletBtn');
+  if (skipBtn) {
+    const active = Boolean(state.debtSkipWallet);
+    skipBtn.classList.toggle('is-active', active);
+    skipBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+
+  renderDebtPersonLiveWidgets(draftUahCents);
+}
+
 export function renderWallets() {
   const section = document.getElementById('walletSection');
   const grid = document.getElementById('walletGrid');
   if (!section || !grid) return;
-  if (!state.settings.walletsEnabled || state.txType === 'transfer') {
+  if (!state.settings.walletsEnabled || state.txType === 'transfer' || (state.txType === 'debt' && state.debtSkipWallet)) {
     section.hidden = true;
     return;
   }
@@ -1064,11 +1305,15 @@ export function resetInputForm() {
   state.selectedIncomeSource = state.settings.defaultIncomeSource ||
     (state.settings.incomeSources && state.settings.incomeSources[0]) ||
     INCOME_SOURCES[0];
+  state.debtPerson = '';
+  state.debtSkipWallet = false;
 
   const dateEl = document.getElementById('expenseDate');
   const commentEl = document.getElementById('expenseComment');
+  const debtPersonEl = document.getElementById('debtPersonInput');
   if (dateEl) dateEl.value = getLocalTodayISO();
   if (commentEl) commentEl.value = '';
+  if (debtPersonEl) debtPersonEl.value = '';
   renderInputTab();
 }
 
@@ -1076,10 +1321,24 @@ function populateFormFromExpense(exp, { asCopy = false } = {}) {
   state.editingId = asCopy ? null : exp.id;
   state.editingCreatedAt = asCopy ? null : exp.createdAt;
   state.inputCurrency = 'UAH';
-  state.txType = exp.type === 'income' || exp.type === 'transfer' ? exp.type : 'expense';
+  state.txType = exp.type === 'income' || exp.type === 'transfer' || exp.type === 'debt' ? exp.type : 'expense';
   document.getElementById('expenseDate').value = asCopy ? getLocalTodayISO() : exp.date;
   document.getElementById('expenseComment').value = exp.comment || '';
   state.selectedWallet = exp.wallet || state.settings.defaultWallet || (state.settings.wallets[0] || '');
+
+  if (state.txType === 'debt') {
+    state.isSplit = false;
+    state.splitParts = [];
+    state.expression = centsToExpr(exp.amountCents);
+    state.debtAction = DEBT_ACTIONS.includes(exp.debtAction) ? exp.debtAction : 'lend';
+    state.debtPerson = String(
+      exp.debtPerson || (exp.items && exp.items[0] && exp.items[0].categoryName) || ''
+    ).trim();
+    state.debtSkipWallet = Boolean(exp.skipWallet);
+    const debtPersonEl = document.getElementById('debtPersonInput');
+    if (debtPersonEl) debtPersonEl.value = state.debtPerson;
+    return;
+  }
 
   if (state.txType === 'income') {
     state.isSplit = false;
@@ -1167,8 +1426,9 @@ export async function handleSaveExpense(onSavedCallback) {
   const createdAt = isEditing && state.editingCreatedAt ? state.editingCreatedAt : now;
 
   let record = null;
+  let newDebtContactToSave = '';
 
-  if (state.txType === 'income' || state.txType === 'transfer') {
+  if (state.txType === 'income' || state.txType === 'transfer' || state.txType === 'debt') {
     const ev = evaluateExpression(state.expression);
     if (!ev.isValid || ev.totalCents <= 0) {
       showToast('Введіть суму більше 0.');
@@ -1198,6 +1458,38 @@ export async function handleSaveExpense(onSavedCallback) {
         createdAt,
         updatedAt: now
       };
+    } else if (state.txType === 'debt') {
+      const personInput = document.getElementById('debtPersonInput');
+      const personName = String((personInput ? personInput.value : '') || state.debtPerson || '')
+        .trim()
+        .slice(0, 50);
+      if (!personName) {
+        showToast("Вкажіть ім'я людини.");
+        if (personInput) personInput.focus();
+        return;
+      }
+      const skipWallet = Boolean(state.debtSkipWallet);
+      const wallet = (!skipWallet && state.settings.walletsEnabled) ? (state.selectedWallet || '') : '';
+      const debtAction = DEBT_ACTIONS.includes(state.debtAction) ? state.debtAction : 'lend';
+      record = {
+        id: baseId,
+        type: 'debt',
+        debtAction,
+        debtPerson: personName,
+        skipWallet,
+        date: dateVal,
+        amountCents: uahCents,
+        amount: uahCents / 100,
+        wallet,
+        comment,
+        currencyMeta,
+        createdAt,
+        updatedAt: now
+      };
+      const existingContacts = Array.isArray(state.settings.debtContacts) ? state.settings.debtContacts : [];
+      if (!existingContacts.some((c) => normalizePersonKey(c) === normalizePersonKey(personName))) {
+        newDebtContactToSave = personName;
+      }
     } else {
       if (!state.selectedWallet || !state.transferToWallet || state.selectedWallet === state.transferToWallet) {
         showToast('Оберіть різні рахунки для переказу.');
@@ -1299,6 +1591,11 @@ export async function handleSaveExpense(onSavedCallback) {
 
   try {
     await ExpenseDB.saveExpense(record);
+    if (newDebtContactToSave) {
+      const nextContacts = (state.settings.debtContacts || []).concat(newDebtContactToSave);
+      state.settings.debtContacts = nextContacts;
+      await ExpenseDB.saveSetting('debtContacts', nextContacts);
+    }
     state.expenses = await ExpenseDB.getAllExpenses();
     resetInputForm();
     if (typeof onSavedCallback === 'function') onSavedCallback();

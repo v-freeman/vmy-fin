@@ -25,6 +25,7 @@ import {
   computeFullBudgetOverview,
   computeWalletBalances,
   computeAdjustedInitialBalances,
+  computeDebtOverview,
   computeCashflowMetrics,
   computeDailySpendingSeries,
   computeSixMonthTrend,
@@ -784,6 +785,204 @@ const tests = [
     const restoredCats = await ExpenseDB.getCategories();
     const restored = restoredCats.find((c) => c.id === catId);
     assertEqual(restored.subIcons['Мінеральна вода'], 'water', 'subIcons відновлено з бекапу');
+  }],
+
+  // === 11. Debt System ===
+  ['state: computeWalletBalances для боргів (lend, repay_in на іншу картку, borrow, repay_out та skipWallet)', () => {
+    const settings = {
+      wallets: ['Монобанк', 'Приват', 'Готівка'],
+      walletInitialBalances: { 'Монобанк': 500000, 'Приват': 100000, 'Готівка': 50000 }
+    };
+    const ops = [
+      { type: 'debt', debtAction: 'lend', debtPerson: 'Тарас', amountCents: 100000, wallet: 'Монобанк', skipWallet: false },
+      { type: 'debt', debtAction: 'repay_in', debtPerson: 'Тарас', amountCents: 40000, wallet: 'Приват', skipWallet: false },
+      { type: 'debt', debtAction: 'borrow', debtPerson: 'Олена', amountCents: 80000, wallet: 'Готівка', skipWallet: false },
+      { type: 'debt', debtAction: 'repay_out', debtPerson: 'Олена', amountCents: 30000, wallet: 'Монобанк', skipWallet: false },
+      { type: 'debt', debtAction: 'lend', debtPerson: 'Андрій', amountCents: 50000, wallet: '', skipWallet: true },
+      { type: 'debt', debtAction: 'borrow', debtPerson: 'Ігор', amountCents: 70000, wallet: 'Приват', skipWallet: true }
+    ];
+    const res = computeWalletBalances(ops, settings);
+    assertEqual(res.balances['Монобанк'], 370000, 'Монобанк: 5000 - 1000 - 300 = 3700');
+    assertEqual(res.balances['Приват'], 140000, 'Приват: 1000 + 400 = 1400 (skipWallet Ігоря ігнорується)');
+    assertEqual(res.balances['Готівка'], 130000, 'Готівка: 500 + 800 = 1300');
+    assertEqual(res.unassignedBalanceCents, 0, 'skipWallet Андрія не потрапляє у unassigned');
+    assertEqual(res.totalBalanceCents, 640000, 'загальний баланс: 3700 + 1400 + 1300 = 6400');
+  }],
+  ['state: борги не спотворюють витрати, доходи, грошовий потік, бюджет і графіки', () => {
+    const cats = [{ id: 'cat_food', name: 'Продукти' }];
+    const ops = [
+      { type: 'expense', date: '2026-12-10', amountCents: 20000, wallet: 'Картка', items: [{ categoryId: 'cat_food', categoryName: 'Продукти', amountCents: 20000 }] },
+      { type: 'income', date: '2026-12-10', amountCents: 500000, wallet: 'Картка' },
+      { type: 'debt', debtAction: 'lend', debtPerson: 'Тарас', date: '2026-12-11', amountCents: 100000, wallet: 'Картка' },
+      { type: 'debt', debtAction: 'repay_in', debtPerson: 'Тарас', date: '2026-12-12', amountCents: 40000, wallet: 'Готівка' },
+      { type: 'debt', debtAction: 'borrow', debtPerson: 'Олена', date: '2026-12-13', amountCents: 75000, wallet: 'Картка' },
+      { type: 'debt', debtAction: 'repay_out', debtPerson: 'Олена', date: '2026-12-14', amountCents: 25000, wallet: 'Готівка' }
+    ];
+    ops.slice(2).forEach((d, idx) => {
+      assertEqual(isExpenseRecord(d), false, `борг #${idx + 1} не є витратою`);
+    });
+
+    const comp = computeMonthComparison(ops, '2026-12', '2026-12-20');
+    assertEqual(comp.monthTotalCents, 20000, 'витрати місяця без боргів');
+    assertEqual(comp.receiptCount, 1, 'тільки 1 витратний чек');
+
+    const cf = computeCashflowMetrics(ops, '2026-12');
+    assertEqual(cf.incomeCents, 500000, 'доходи без боргів');
+    assertEqual(cf.expenseCents, 20000, 'витрати без боргів');
+    assertEqual(cf.netCents, 480000, 'чистий потік без боргів');
+
+    const ov = computeFullBudgetOverview(
+      ops,
+      cats,
+      { baseTotalCents: 100000, baseCategories: { cat_food: 50000 }, monthlyOverrides: {} },
+      [],
+      '2026-12',
+      '2026-12-20'
+    );
+    assertEqual(ov.totalSpentCents, 20000, 'бюджет не включає борги');
+
+    const daily = computeDailySpendingSeries(ops, '2026-12');
+    assertEqual(daily.totalCents, 20000, 'денний графік без боргів');
+
+    const { sortedCats } = computeGroupedCategoryBreakdown(ops, cats, []);
+    assertEqual(sortedCats.length, 1, 'кільцева діаграма лише з Продукти');
+    assertEqual(sortedCats[0].totalCents, 20000, 'сума категорії Продукти без змін');
+  }],
+  ['state: computeDebtOverview (сальдо по людях, часткові повернення, новий цикл, фільтр debtPerson)', () => {
+    const ops = [
+      // Тарас: дав 1000, повернув 400, дав ще 200 -> винен мені 800, цикл 1200, повернуто 400 (33.3%)
+      { id: 'd1', type: 'debt', debtAction: 'lend', debtPerson: 'Тарас', date: '2026-12-01', amountCents: 100000, wallet: 'Моно', comment: 'на ремонт', createdAt: 1 },
+      { id: 'd2', type: 'debt', debtAction: 'repay_in', debtPerson: 'тарас', date: '2026-12-05', amountCents: 40000, wallet: 'Приват', comment: 'частина', createdAt: 2 },
+      { id: 'd3', type: 'debt', debtAction: 'lend', debtPerson: 'Тарас', date: '2026-12-08', amountCents: 20000, wallet: 'Готівка', comment: '', createdAt: 3 },
+      // Олена: цикл 1 (взяв 500, віддав 500 -> 0), цикл 2 (взяв 1500, віддав 300 -> -1200, цикл 1500, повернуто 300)
+      { id: 'd4', type: 'debt', debtAction: 'borrow', debtPerson: 'Олена', date: '2026-11-01', amountCents: 50000, wallet: 'Картка', createdAt: 4 },
+      { id: 'd5', type: 'debt', debtAction: 'repay_out', debtPerson: 'Олена', date: '2026-11-10', amountCents: 50000, wallet: 'Картка', createdAt: 5 },
+      { id: 'd6', type: 'debt', debtAction: 'borrow', debtPerson: 'Олена', date: '2026-12-02', amountCents: 150000, wallet: 'Картка', createdAt: 6 },
+      { id: 'd7', type: 'debt', debtAction: 'repay_out', debtPerson: 'Олена', date: '2026-12-12', amountCents: 30000, wallet: 'Картка', createdAt: 7 },
+      // Марія: повністю розрахувались
+      { id: 'd8', type: 'debt', debtAction: 'lend', debtPerson: 'Марія', date: '2026-11-05', amountCents: 30000, wallet: 'Картка', createdAt: 8 },
+      { id: 'd9', type: 'debt', debtAction: 'repay_in', debtPerson: 'Марія', date: '2026-11-12', amountCents: 30000, wallet: 'Картка', createdAt: 9 }
+    ];
+    const ov = computeDebtOverview(ops, ['Тарас', 'Олена', 'Марія']);
+    assertEqual(ov.totalOwedToMeCents, 80000, 'мені винні 800');
+    assertEqual(ov.totalIOweCents, 120000, 'я винен 1200');
+    assertEqual(ov.netDebtBalanceCents, -40000, 'сальдо -400');
+    assertEqual(ov.owedToMeCount, 1, '1 людина винна мені');
+    assertEqual(ov.iOweCount, 1, '1 людині винен я');
+    assertEqual(ov.activeCount, 2, '2 активні контакти');
+    assertEqual(ov.settledCount, 1, '1 закритий контакт');
+
+    const olena = ov.people.find((p) => p.key === 'олена');
+    assertEqual(olena.netCents, -120000, 'Олена сальдо -1200');
+    assertEqual(olena.cyclePrincipalCents, 150000, 'Олена новий цикл 1500');
+    assertEqual(olena.cycleRepaidCents, 30000, 'Олена повернуто 300 у новому циклі');
+
+    const taras = ov.people.find((p) => p.key === 'тарас');
+    assertEqual(taras.txCount, 3, 'case-insensitive об’єднання Тараса');
+    assertEqual(taras.netCents, 80000, 'Тарас винен 800');
+    assertEqual(taras.cyclePrincipalCents, 120000, 'Тарас цикл 1200');
+    assertEqual(taras.cycleRepaidCents, 40000, 'Тарас повернуто 400');
+
+    // Фільтрація історії за debtPerson та пошуком
+    const filteredPerson = getFilteredHistoryExpenses(ops, {
+      historyAllMonths: true,
+      historyFilter: { type: 'debtPerson', person: 'ТАРАС' },
+      historyQuery: 'ремонт'
+    });
+    assertEqual(filteredPerson.length, 1, 'фільтр debtPerson + пошук');
+    assertEqual(filteredPerson[0].id, 'd1', 'знайдено d1');
+    assertEqual(matchesHistoryFilter({ type: 'debt', debtPerson: 'Тарас', wallet: '', skipWallet: true }, { type: 'wallet', wallet: '' }), false, 'skipWallet не матчить wallet filter');
+    assertEqual(getMatchingExpenseCents(ops[0], { type: 'debtPerson', person: 'Тарас' }), 100000, 'сума для debtPerson');
+  }],
+  ['db: операції боргів, валідація, renameWallet, renameDebtPerson, CSV та бекап (merge/replace)', async () => {
+    await deleteTestDb();
+    await ExpenseDB.init(TEST_DB_NAME);
+
+    await assertRejects(() => ExpenseDB.saveExpense({
+      type: 'debt',
+      debtAction: 'lend',
+      debtPerson: '   ',
+      date: '2026-12-10',
+      amountCents: 10000,
+      wallet: 'Картка'
+    }), 'борг без імені');
+
+    await assertRejects(() => ExpenseDB.saveExpense({
+      type: 'debt',
+      debtAction: 'lend',
+      debtPerson: 'Тарас',
+      date: '2026-12-10',
+      amountCents: 0,
+      wallet: 'Картка'
+    }), 'борг з сумою 0');
+
+    await ExpenseDB.saveExpense({
+      id: 'debt_db_1',
+      type: 'debt',
+      debtAction: 'lend',
+      debtPerson: 'Тарас',
+      date: '2026-12-10',
+      amountCents: 100000,
+      wallet: 'Картка',
+      comment: 'позичка'
+    });
+    await ExpenseDB.saveExpense({
+      id: 'debt_db_2',
+      type: 'debt',
+      debtAction: 'repay_in',
+      debtPerson: 'Тарас',
+      date: '2026-12-15',
+      amountCents: 40000,
+      wallet: 'Готівка',
+      skipWallet: true
+    });
+    await ExpenseDB.saveSetting('debtContacts', ['Тарас', 'Олена']);
+
+    const saved = await ExpenseDB.getAllExpenses();
+    const skipRec = saved.find((e) => e.id === 'debt_db_2');
+    assertEqual(skipRec.wallet, '', 'skipWallet очищує поле wallet');
+    assertEqual(skipRec.skipWallet, true, 'skipWallet збережено');
+
+    await ExpenseDB.renameWallet(0, 'Монобанк');
+    const afterWalletRename = await ExpenseDB.getAllExpenses();
+    assertEqual(afterWalletRename.find((e) => e.id === 'debt_db_1').wallet, 'Монобанк', 'renameWallet синхронізує борг');
+
+    await assertRejects(() => ExpenseDB.renameDebtPerson('Тарас', 'олена'), 'дублікат контакту боргу');
+    await ExpenseDB.renameDebtPerson('Тарас', 'тарас');
+    await ExpenseDB.renameDebtPerson('тарас', 'Тарас К.');
+    const afterPersonRename = await ExpenseDB.getAllExpenses();
+    assertEqual(afterPersonRename.find((e) => e.id === 'debt_db_1').debtPerson, 'Тарас К.', 'debtPerson синхронізовано');
+    assertEqual(afterPersonRename.find((e) => e.id === 'debt_db_1').items[0].categoryName, 'Тарас К.', 'items[0].categoryName синхронізовано');
+
+    const csv = buildCsvContent(afterPersonRename);
+    assertTrue(csv.includes('Борг: я дав'), 'тип у CSV для lend');
+    assertTrue(csv.includes('Борг: мені повернули'), 'тип у CSV для repay_in');
+    assertTrue(csv.includes('Старий борг (без рахунку)'), 'рахунок у CSV для skipWallet');
+
+    // merge зі старим бекапом без debtContacts не затирає існуючі контакти
+    await ExpenseDB.importBackup({
+      expenses: [{
+        id: 'debt_db_3',
+        type: 'debt',
+        debtAction: 'borrow',
+        debtPerson: 'Максим',
+        date: '2026-12-20',
+        amountCents: 25000,
+        wallet: 'Монобанк'
+      }],
+      settings: { theme: 'light', walletsEnabled: true, wallets: ['Монобанк', 'Готівка'], defaultWallet: 'Монобанк' }
+    }, 'merge');
+    const afterMerge = await ExpenseDB.getSettings();
+    assertTrue(afterMerge.debtContacts.includes('Тарас К.'), 'merge зберіг Тарас К.');
+    assertTrue(afterMerge.debtContacts.includes('Олена'), 'merge зберіг Олена');
+    assertTrue(afterMerge.debtContacts.includes('Максим'), 'merge додав Максим із expenses');
+
+    const backup = await ExpenseDB.exportBackup();
+    await ExpenseDB.importBackup(backup, 'replace');
+    const afterReplace = await ExpenseDB.getSettings();
+    assertDeepEqual(afterReplace.debtContacts, afterMerge.debtContacts, 'replace відновив debtContacts');
+    const afterReplaceOps = await ExpenseDB.getAllExpenses();
+    assertEqual(afterReplaceOps.filter((e) => e.type === 'debt').length, 3, 'replace відновив 3 записи боргів');
   }]
 ];
 
