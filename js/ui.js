@@ -1,4 +1,5 @@
 import { THEME_STORAGE_KEY } from './constants.js';
+import { escapeHtml, getTagSuggestions, applyTagSuggestion } from './utils.js';
 
 /* ==================== ТЕМА ==================== */
 
@@ -193,6 +194,7 @@ export function hideToast() {
     toastTimer = null;
   }
   toastActionHandler = null;
+  toast.classList.remove('toast--interactive');
   toast.hidden = true;
 }
 
@@ -224,6 +226,7 @@ export function showToast(message, options = {}) {
     closeBtn.hidden = !showClose;
   }
 
+  toast.classList.toggle('toast--interactive', hasAction || showClose);
   toast.hidden = false;
 
   if (toastTimer) {
@@ -257,4 +260,308 @@ export function bindToastEvents() {
       hideToast();
     });
   }
+}
+
+/* ==================== АВТОДОПОВНЕННЯ #ТЕГІВ ==================== */
+
+function highlightTagMatch(tag, prefix) {
+  if (!prefix) return escapeHtml(tag);
+  const body = tag.slice(1);
+  const matchIdx = body.toLowerCase().indexOf(prefix.toLowerCase());
+  if (matchIdx === -1) return escapeHtml(tag);
+
+  const before = body.slice(0, matchIdx);
+  const match = body.slice(matchIdx, matchIdx + prefix.length);
+  const after = body.slice(matchIdx + prefix.length);
+  return `#${escapeHtml(before)}<mark class="tag-suggestion-item__match">${escapeHtml(match)}</mark>${escapeHtml(after)}`;
+}
+
+/**
+ * Підключає випадаюче меню автодоповнення збережених #тегів до текстового поля.
+ */
+export function attachTagAutocomplete({
+  inputEl,
+  listEl,
+  getExpenses,
+  getExtraTexts,
+  maxLength = 120,
+  appendSpace = true,
+  limit = 8,
+  onApplied
+}) {
+  if (!inputEl || !listEl) {
+    return { update() {}, hide() {} };
+  }
+
+  let currentToken = null;
+  let currentItems = [];
+  let activeIndex = -1;
+  let dismissedKey = null;
+  let blurTimer = null;
+  let isOpen = false;
+  let suppressFocusUpdate = false;
+
+  const getCursorPos = () => {
+    try {
+      return typeof inputEl.selectionStart === 'number'
+        ? inputEl.selectionStart
+        : inputEl.value.length;
+    } catch (_err) {
+      return inputEl.value.length;
+    }
+  };
+
+  const getDismissKey = () => `${inputEl.value}\0${getCursorPos()}`;
+
+  const updateActiveStyles = ({ scroll = false } = {}) => {
+    const buttons = listEl.querySelectorAll('.tag-suggestion-item');
+    buttons.forEach((btn, idx) => {
+      const selected = idx === activeIndex;
+      btn.classList.toggle('is-active', selected);
+      btn.setAttribute('aria-selected', selected ? 'true' : 'false');
+      if (selected && scroll && typeof btn.scrollIntoView === 'function') {
+        btn.scrollIntoView({ block: 'nearest' });
+      }
+    });
+
+    if (isOpen && activeIndex >= 0 && buttons[activeIndex]) {
+      inputEl.setAttribute('aria-activedescendant', buttons[activeIndex].id);
+    } else {
+      inputEl.removeAttribute('aria-activedescendant');
+    }
+  };
+
+  const updatePosition = () => {
+    const rect = inputEl.getBoundingClientRect();
+    const viewportHeight = window.visualViewport
+      ? window.visualViewport.height
+      : window.innerHeight;
+    const spaceBelow = viewportHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    listEl.classList.toggle('tag-suggestions--up', spaceBelow < 180 && spaceAbove > spaceBelow);
+  };
+
+  const hide = ({ dismiss = false } = {}) => {
+    if (blurTimer) {
+      clearTimeout(blurTimer);
+      blurTimer = null;
+    }
+    if (dismiss) {
+      dismissedKey = getDismissKey();
+    }
+    isOpen = false;
+    currentToken = null;
+    currentItems = [];
+    activeIndex = -1;
+    listEl.hidden = true;
+    listEl.innerHTML = '';
+    listEl.classList.remove('tag-suggestions--up');
+    inputEl.setAttribute('aria-expanded', 'false');
+    inputEl.removeAttribute('aria-activedescendant');
+  };
+
+  const render = (token, items) => {
+    currentToken = token;
+    currentItems = items;
+    activeIndex = 0;
+    isOpen = true;
+
+    const listId = listEl.id || 'tagSuggestions';
+    listEl.innerHTML = items
+      .map((item, idx) => {
+        const selected = idx === activeIndex;
+        const countHtml = item.count > 0
+          ? `<span class="tag-suggestion-item__count">${item.count}</span>`
+          : '';
+        return `
+          <button
+            type="button"
+            class="tag-suggestion-item${selected ? ' is-active' : ''}"
+            role="option"
+            tabindex="-1"
+            id="${escapeHtml(listId)}_opt_${idx}"
+            data-tag-suggestion-index="${idx}"
+            aria-selected="${selected ? 'true' : 'false'}"
+          >
+            <span class="tag-suggestion-item__label">${highlightTagMatch(item.tag, token.prefix)}</span>
+            ${countHtml}
+          </button>
+        `;
+      })
+      .join('');
+
+    updatePosition();
+    listEl.hidden = false;
+    inputEl.setAttribute('aria-expanded', 'true');
+    updateActiveStyles({ scroll: false });
+  };
+
+  const update = (force = false) => {
+    if (document.activeElement !== inputEl && !force) {
+      hide();
+      return;
+    }
+    if (force) {
+      dismissedKey = null;
+    }
+
+    const key = getDismissKey();
+    if (!force && dismissedKey !== null && dismissedKey === key) {
+      return;
+    }
+    if (dismissedKey !== null && dismissedKey !== key) {
+      dismissedKey = null;
+    }
+
+    try {
+      if (
+        typeof inputEl.selectionStart === 'number' &&
+        typeof inputEl.selectionEnd === 'number' &&
+        inputEl.selectionStart !== inputEl.selectionEnd
+      ) {
+        hide();
+        return;
+      }
+    } catch (_err) {
+      // Ігноруємо для типів полів без підтримки selectionStart/selectionEnd
+    }
+
+    const expenses = typeof getExpenses === 'function' ? getExpenses() : [];
+    const extraTexts = typeof getExtraTexts === 'function' ? getExtraTexts() : [];
+    const result = getTagSuggestions(expenses, inputEl.value, getCursorPos(), {
+      limit,
+      extraTexts
+    });
+
+    if (!result.token || result.items.length === 0) {
+      hide();
+      return;
+    }
+
+    render(result.token, result.items);
+  };
+
+  const applyIndex = (idx) => {
+    if (idx < 0 || idx >= currentItems.length || !currentToken) return;
+    const chosen = currentItems[idx];
+    const effectiveMax = maxLength > 0 ? maxLength : 0;
+    const res = applyTagSuggestion(inputEl.value, currentToken, chosen.tag, {
+      maxLength: effectiveMax,
+      appendSpace
+    });
+
+    if (res.limitReached) {
+      showToast('Досягнуто ліміту довжини коментаря (120 символів).');
+      hide();
+      return;
+    }
+
+    inputEl.value = res.text;
+    hide();
+
+    suppressFocusUpdate = true;
+    try {
+      if (document.activeElement !== inputEl) {
+        inputEl.focus();
+      }
+    } finally {
+      suppressFocusUpdate = false;
+    }
+    try {
+      inputEl.setSelectionRange(res.cursorPos, res.cursorPos);
+    } catch (_err) {
+      // Деякі типи полів можуть не підтримувати setSelectionRange
+    }
+    dismissedKey = getDismissKey();
+
+    if (typeof onApplied === 'function') {
+      onApplied(inputEl.value, chosen.tag);
+    }
+  };
+
+  inputEl.addEventListener('input', () => update(true));
+  inputEl.addEventListener('focus', () => {
+    if (suppressFocusUpdate) return;
+    update(true);
+  });
+  inputEl.addEventListener('click', () => update(true));
+  inputEl.addEventListener('keyup', (event) => {
+    if (
+      event.key === 'ArrowLeft' ||
+      event.key === 'ArrowRight' ||
+      event.key === 'Home' ||
+      event.key === 'End'
+    ) {
+      update(false);
+    }
+  });
+
+  inputEl.addEventListener('keydown', (event) => {
+    if (!isOpen || currentItems.length === 0) return;
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      activeIndex = (activeIndex + 1) % currentItems.length;
+      updateActiveStyles({ scroll: true });
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      activeIndex = (activeIndex - 1 + currentItems.length) % currentItems.length;
+      updateActiveStyles({ scroll: true });
+    } else if (event.key === 'Enter' || event.key === 'Tab') {
+      if (activeIndex >= 0 && activeIndex < currentItems.length) {
+        event.preventDefault();
+        applyIndex(activeIndex);
+      }
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      hide({ dismiss: true });
+    }
+  });
+
+  inputEl.addEventListener('blur', () => {
+    if (blurTimer) clearTimeout(blurTimer);
+    blurTimer = setTimeout(() => {
+      blurTimer = null;
+      if (document.activeElement !== inputEl) {
+        hide();
+      }
+    }, 150);
+  });
+
+  listEl.addEventListener('mousedown', (event) => {
+    event.preventDefault();
+  });
+
+  listEl.addEventListener('pointermove', (event) => {
+    if (event.pointerType !== 'mouse') return;
+    const item = event.target.closest('[data-tag-suggestion-index]');
+    if (!item) return;
+    const idx = Number(item.dataset.tagSuggestionIndex);
+    if (Number.isInteger(idx) && idx !== activeIndex && idx >= 0 && idx < currentItems.length) {
+      activeIndex = idx;
+      updateActiveStyles({ scroll: false });
+    }
+  });
+
+  listEl.addEventListener('click', (event) => {
+    const item = event.target.closest('[data-tag-suggestion-index]');
+    if (!item) return;
+    if (blurTimer) {
+      clearTimeout(blurTimer);
+      blurTimer = null;
+    }
+    const idx = Number(item.dataset.tagSuggestionIndex);
+    if (Number.isInteger(idx)) {
+      applyIndex(idx);
+    }
+  });
+
+  document.addEventListener('pointerdown', (event) => {
+    if (!isOpen) return;
+    if (inputEl.contains(event.target) || listEl.contains(event.target)) return;
+    hide();
+  });
+
+  return { update, hide };
 }

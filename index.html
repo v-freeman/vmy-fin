@@ -338,14 +338,27 @@
           </div>
           <div class="field-group">
             <label class="field-label" for="expenseComment">Коментар або #тег</label>
-            <input
-              type="text"
-              id="expenseComment"
-              class="text-input"
-              maxlength="120"
-              placeholder="Наприклад: #сільпо"
-              autocomplete="off"
-            >
+            <div class="tag-autocomplete">
+              <input
+                type="text"
+                id="expenseComment"
+                class="text-input"
+                maxlength="120"
+                placeholder="Наприклад: #сільпо"
+                autocomplete="off"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded="false"
+                aria-controls="commentTagSuggestions"
+              >
+              <div
+                id="commentTagSuggestions"
+                class="tag-suggestions"
+                role="listbox"
+                aria-label="Збережені теги"
+                hidden
+              ></div>
+            </div>
             <div id="popularTagsRow" class="popular-tags" hidden aria-label="Популярні теги"></div>
           </div>
         </section>
@@ -381,6 +394,10 @@
               placeholder="Пошук за категорією, #тегом, рахунком..."
               autocomplete="off"
               aria-label="Пошук операцій"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded="false"
+              aria-controls="historyTagSuggestions"
             >
             <button
               type="button"
@@ -390,6 +407,13 @@
               aria-label="Очистити пошук"
               hidden
             >✕</button>
+            <div
+              id="historyTagSuggestions"
+              class="tag-suggestions"
+              role="listbox"
+              aria-label="Збережені теги для пошуку"
+              hidden
+            ></div>
           </div>
           <div id="historyActiveFilter" class="active-filter-bar" hidden></div>
         </div>

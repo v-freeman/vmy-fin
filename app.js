@@ -22,7 +22,8 @@ import {
   openConfirmModal,
   runPendingConfirm,
   showToast,
-  bindToastEvents
+  bindToastEvents,
+  attachTagAutocomplete
 } from './js/ui.js';
 import {
   hashPin,
@@ -91,6 +92,13 @@ import {
 import { renderSettingsModal } from './js/views/settings.js';
 
 let swRefreshing = false;
+let commentTagAutocomplete = null;
+let historyTagAutocomplete = null;
+
+function hideTagAutocompletes() {
+  if (commentTagAutocomplete) commentTagAutocomplete.hide();
+  if (historyTagAutocomplete) historyTagAutocomplete.hide();
+}
 
 /* ==================== ТЕМА, ПРИВАТНІСТЬ ТА НАВІГАЦІЯ ==================== */
 
@@ -132,6 +140,7 @@ async function togglePrivacyMask() {
 }
 
 function switchTab(tabName) {
+  hideTagAutocompletes();
   const valid = ['input', 'history', 'debts', 'budget', 'report'].includes(tabName) ? tabName : 'input';
   state.activeTab = valid;
   document.querySelectorAll('.tab-view').forEach((section) => {
@@ -532,7 +541,19 @@ function bindEvents() {
   }
 
   document.getElementById('expenseDate').addEventListener('change', renderQuickDates);
-  document.getElementById('expenseComment').addEventListener('input', renderPopularTags);
+  const expenseCommentInput = document.getElementById('expenseComment');
+  expenseCommentInput.addEventListener('input', renderPopularTags);
+  commentTagAutocomplete = attachTagAutocomplete({
+    inputEl: expenseCommentInput,
+    listEl: document.getElementById('commentTagSuggestions'),
+    getExpenses: () => state.expenses,
+    getExtraTexts: () => (state.settings.quickTemplates || []).map((t) => t.comment),
+    maxLength: 120,
+    appendSpace: true,
+    onApplied: () => {
+      renderPopularTags();
+    }
+  });
 
   const debtPersonInput = document.getElementById('debtPersonInput');
   if (debtPersonInput) {
@@ -588,11 +609,15 @@ function bindEvents() {
   document.getElementById('splitToggleBtn').addEventListener('click', enterSplitMode);
   document.getElementById('splitExitBtn').addEventListener('click', exitSplitMode);
   document.getElementById('fillRemainderBtn').addEventListener('click', handleFillRemainder);
-  document.getElementById('cancelEditBtn').addEventListener('click', resetInputForm);
+  document.getElementById('cancelEditBtn').addEventListener('click', () => {
+    hideTagAutocompletes();
+    resetInputForm();
+  });
   document.getElementById('addSplitPartBtn').addEventListener('click', addSplitPart);
   document.getElementById('saveTemplateBtn').addEventListener('click', saveCurrentAsTemplate);
   document.getElementById('saveExpenseBtn').addEventListener('click', () => {
     handleSaveExpense(() => {
+      hideTagAutocompletes();
       renderHistoryTab();
       renderDebtsTab();
       renderBudgetTab();
@@ -623,11 +648,27 @@ function bindEvents() {
     renderHistoryTab();
   }, 150);
 
-  document.getElementById('historySearchInput').addEventListener('input', (event) => {
+  const historySearchInput = document.getElementById('historySearchInput');
+  historySearchInput.addEventListener('input', (event) => {
     const val = event.target.value;
     const clearBtn = document.getElementById('historySearchClearBtn');
     if (clearBtn) clearBtn.hidden = !val;
     debouncedHistorySearch(val);
+  });
+  historyTagAutocomplete = attachTagAutocomplete({
+    inputEl: historySearchInput,
+    listEl: document.getElementById('historyTagSuggestions'),
+    getExpenses: () => state.expenses,
+    getExtraTexts: () => (state.settings.quickTemplates || []).map((t) => t.comment),
+    maxLength: 0,
+    appendSpace: false,
+    onApplied: (val) => {
+      const clearBtn = document.getElementById('historySearchClearBtn');
+      if (clearBtn) clearBtn.hidden = !val;
+      state.historyQuery = val;
+      state.historyVisibleLimit = HISTORY_PAGE_SIZE;
+      renderHistoryTab();
+    }
   });
 
   document.getElementById('historyMonthInput').addEventListener('change', (event) => {
@@ -1187,6 +1228,7 @@ async function handleDelegatedAction(event) {
     }
 
     case 'toggle-popular-tag':
+      hideTagAutocompletes();
       handleTogglePopularTag(el.dataset.tag);
       return;
 
@@ -1267,6 +1309,7 @@ async function handleDelegatedAction(event) {
       return;
 
     case 'clear-history-search': {
+      hideTagAutocompletes();
       state.historyQuery = '';
       state.historyVisibleLimit = HISTORY_PAGE_SIZE;
       const input = document.getElementById('historySearchInput');

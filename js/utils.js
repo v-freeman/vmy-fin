@@ -171,9 +171,10 @@ export function extractTags(text) {
 }
 
 /**
- * Повертає найпопулярніші #теги зі списку витрат (без урахування регістру).
+ * Повертає всі збережені #теги зі статистикою використання (без урахування регістру).
+ * Додаткові тексти (наприклад, шаблони) додають теги з лічильником 0, якщо їх ще немає у витратах.
  */
-export function getPopularTags(expenses, limit = 6) {
+export function getSavedTagStats(expenses, extraTexts = []) {
   const counts = new Map();
   const list = Array.isArray(expenses) ? expenses : [];
 
@@ -195,10 +196,143 @@ export function getPopularTags(expenses, limit = 6) {
     }
   }
 
+  const extras = Array.isArray(extraTexts) ? extraTexts : [];
+  for (let i = 0; i < extras.length; i++) {
+    const text = extras[i];
+    if (!text) continue;
+    const tags = extractTags(text);
+    for (let j = 0; j < tags.length; j++) {
+      const display = tags[j];
+      const key = display.toLowerCase();
+      if (!counts.has(key)) {
+        counts.set(key, { tag: display, count: 0, firstIdx: list.length + i });
+      }
+    }
+  }
+
   return Array.from(counts.values())
     .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.firstIdx - b.firstIdx))
+    .map(({ tag, count }) => ({ tag, count }));
+}
+
+/**
+ * Повертає найпопулярніші #теги зі списку витрат (без урахування регістру).
+ */
+export function getPopularTags(expenses, limit = 6) {
+  return getSavedTagStats(expenses)
     .slice(0, Math.max(0, limit))
     .map((entry) => entry.tag);
+}
+
+/**
+ * Знаходить активний токен #тегу під курсором (або повертає null).
+ */
+export function findActiveHashtagToken(text, cursorPos) {
+  const str = String(text || '');
+  const pos = Math.max(0, Math.min(str.length, Number.isFinite(cursorPos) ? cursorPos : str.length));
+  const before = str.slice(0, pos);
+  const beforeMatch = before.match(/(?:^|\s)(#[\p{L}\p{N}_-]*)$/u);
+  if (!beforeMatch) return null;
+
+  const beforeToken = beforeMatch[1];
+  const start = pos - beforeToken.length;
+  const after = str.slice(pos);
+  const afterMatch = after.match(/^[\p{L}\p{N}_-]+/u);
+  const end = pos + (afterMatch ? afterMatch[0].length : 0);
+
+  return {
+    start,
+    end,
+    query: beforeToken,
+    prefix: beforeToken.slice(1).toLowerCase(),
+    fullToken: str.slice(start, end)
+  };
+}
+
+/**
+ * Повертає підказки збережених #тегів для активного токена під курсором.
+ */
+export function getTagSuggestions(expenses, text, cursorPos, { limit = 8, extraTexts = [] } = {}) {
+  const str = String(text || '');
+  const token = findActiveHashtagToken(str, cursorPos);
+  if (!token) return { token: null, items: [] };
+
+  const outsideText = `${str.slice(0, token.start)} ${str.slice(token.end)}`;
+  const usedOutside = new Set(extractTags(outsideText).map((t) => t.toLowerCase()));
+  const stats = getSavedTagStats(expenses, extraTexts);
+  const ranked = [];
+
+  for (let i = 0; i < stats.length; i++) {
+    const entry = stats[i];
+    const tagLower = entry.tag.toLowerCase();
+    if (usedOutside.has(tagLower)) continue;
+    if (token.prefix.length > 0 && tagLower === `#${token.prefix}`) continue;
+
+    let rank = -1;
+    if (token.prefix === '') {
+      rank = 0;
+    } else {
+      const body = tagLower.slice(1);
+      if (body.startsWith(token.prefix)) rank = 0;
+      else if (body.includes(token.prefix)) rank = 1;
+    }
+    if (rank === -1) continue;
+    ranked.push({ entry, rank, idx: i });
+  }
+
+  ranked.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx));
+  return {
+    token,
+    items: ranked.slice(0, Math.max(0, limit)).map((r) => r.entry)
+  };
+}
+
+/**
+ * Підставляє вибраний #тег замість активного токена з дотриманням ліміту довжини.
+ */
+export function applyTagSuggestion(text, token, tag, { maxLength = 120, appendSpace = true } = {}) {
+  const str = String(text || '');
+  const cleanTag = String(tag || '').trim();
+  if (!token || !Number.isFinite(token.start) || !Number.isFinite(token.end) || !cleanTag) {
+    return {
+      text: str,
+      cursorPos: token && Number.isFinite(token.end) ? token.end : str.length,
+      changed: false,
+      limitReached: false
+    };
+  }
+
+  const before = str.slice(0, token.start);
+  const after = str.slice(token.end);
+  let insert = cleanTag;
+  let cursorPos;
+
+  if (after.length > 0) {
+    if (maxLength > 0 && (before.length + insert.length + after.length) > maxLength) {
+      return { text: str, cursorPos: token.end, changed: false, limitReached: true };
+    }
+    cursorPos = (appendSpace && /^\s/.test(after))
+      ? before.length + cleanTag.length + 1
+      : before.length + cleanTag.length;
+  } else {
+    if (appendSpace) {
+      const withSpace = `${cleanTag} `;
+      insert = (maxLength > 0 && (before.length + withSpace.length) > maxLength)
+        ? cleanTag
+        : withSpace;
+    }
+    if (maxLength > 0 && (before.length + insert.length) > maxLength) {
+      return { text: str, cursorPos: token.end, changed: false, limitReached: true };
+    }
+    cursorPos = before.length + insert.length;
+  }
+
+  return {
+    text: before + insert + after,
+    cursorPos,
+    changed: true,
+    limitReached: false
+  };
 }
 
 /**

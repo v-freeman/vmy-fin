@@ -8,7 +8,11 @@ import {
   csvSafeCell,
   buildCsvContent,
   extractTags,
+  getSavedTagStats,
   getPopularTags,
+  findActiveHashtagToken,
+  getTagSuggestions,
+  applyTagSuggestion,
   toggleTagInText,
   getDaysInMonth,
   formatSensitiveMoney,
@@ -173,6 +177,115 @@ const tests = [
       toggleTagInText('a'.repeat(118), '#кава', 120),
       { text: 'a'.repeat(118), changed: false, limitReached: true },
       'ліміт довжини'
+    );
+  }],
+  ['utils: getSavedTagStats рахує частоту, дедуплікує та додає extraTexts', () => {
+    const expenses = [
+      { comment: '#Кава ранок #кава' },
+      { comment: '#сільпо #кава' },
+      { comment: '#атб вода' },
+      { comment: '#сільпо хліб' }
+    ];
+    assertDeepEqual(
+      getSavedTagStats(expenses, ['#АТБ дубль', '#аптека ліки']),
+      [
+        { tag: '#Кава', count: 2 },
+        { tag: '#сільпо', count: 2 },
+        { tag: '#атб', count: 1 },
+        { tag: '#аптека', count: 0 }
+      ],
+      'статистика тегів з шаблонами'
+    );
+  }],
+  ['utils: findActiveHashtagToken знаходить токен під курсором та ігнорує невалідні позиції', () => {
+    assertDeepEqual(
+      findActiveHashtagToken('#', 1),
+      { start: 0, end: 1, query: '#', prefix: '', fullToken: '#' },
+      'голий #'
+    );
+    assertDeepEqual(
+      findActiveHashtagToken('Кава #сі', 8),
+      { start: 5, end: 8, query: '#сі', prefix: 'сі', fullToken: '#сі' },
+      'префікс усередині фрази'
+    );
+    assertDeepEqual(
+      findActiveHashtagToken('#сільпо', 5),
+      { start: 0, end: 7, query: '#сіль', prefix: 'сіль', fullToken: '#сільпо' },
+      'курсор всередині існуючого тегу'
+    );
+    assertEqual(findActiveHashtagToken('#сільпо ', 8), null, 'після пробілу');
+    assertEqual(findActiveHashtagToken('test#tag', 8), null, '# без пробілу попереду');
+  }],
+  ['utils: getTagSuggestions фільтрує, ранжує та виключає вже використані/точні теги', () => {
+    const expenses = [
+      { comment: '#сільпо #сільпо_доставка' },
+      { comment: '#кава_сільпо' },
+      { comment: '#кава' },
+      { comment: '#Сільпо' },
+      { comment: '#metro' }
+    ];
+    const allOnHash = getTagSuggestions(expenses, '#', 1, { limit: 3 });
+    assertDeepEqual(
+      allOnHash.items.map((i) => i.tag),
+      ['#сільпо', '#сільпо_доставка', '#кава_сільпо'],
+      'показ популярних тегів на # з limit'
+    );
+    const ranked = getTagSuggestions(expenses, '#сіль', 5);
+    assertDeepEqual(
+      ranked.items.map((i) => i.tag),
+      ['#сільпо', '#сільпо_доставка', '#кава_сільпо'],
+      'startsWith має вищий пріоритет за includes'
+    );
+    const latinCase = getTagSuggestions(expenses, '#ME', 3);
+    assertDeepEqual(
+      latinCase.items.map((i) => i.tag),
+      ['#metro'],
+      'case-insensitive пошук латиницею'
+    );
+    const exclUsed = getTagSuggestions(expenses, '#сільпо #', 9);
+    assertTrue(
+      !exclUsed.items.some((i) => i.tag.toLowerCase() === '#сільпо'),
+      'вже доданий тег не пропонується повторно'
+    );
+    const exclExact = getTagSuggestions(expenses, '#кава', 5);
+    assertDeepEqual(
+      exclExact.items.map((i) => i.tag),
+      ['#кава_сільпо'],
+      'точний збіг виключається, лишається довший'
+    );
+  }],
+  ['utils: applyTagSuggestion підставляє тег, уникає подвійних пробілів і дотримується ліміту', () => {
+    const tok1 = findActiveHashtagToken('Чек #сі', 7);
+    assertDeepEqual(
+      applyTagSuggestion('Чек #сі', tok1, '#сільпо', { maxLength: 120, appendSpace: true }),
+      { text: 'Чек #сільпо ', cursorPos: 12, changed: true, limitReached: false },
+      'заміна з пробілом'
+    );
+    const tokMid = findActiveHashtagToken('#сі смачно', 3);
+    assertDeepEqual(
+      applyTagSuggestion('#сі смачно', tokMid, '#сільпо', { maxLength: 120, appendSpace: true }),
+      { text: '#сільпо смачно', cursorPos: 8, changed: true, limitReached: false },
+      'заміна в середині без дублювання пробілу'
+    );
+    const tokNoSpace = findActiveHashtagToken('#сі', 3);
+    assertDeepEqual(
+      applyTagSuggestion('#сі', tokNoSpace, '#сільпо', { maxLength: 0, appendSpace: false }),
+      { text: '#сільпо', cursorPos: 7, changed: true, limitReached: false },
+      'appendSpace: false'
+    );
+    const exactBase = 'a'.repeat(112) + ' #сі';
+    const tokExact = findActiveHashtagToken(exactBase, exactBase.length);
+    assertDeepEqual(
+      applyTagSuggestion(exactBase, tokExact, '#сільпо', { maxLength: 120, appendSpace: true }),
+      { text: 'a'.repeat(112) + ' #сільпо', cursorPos: 120, changed: true, limitReached: false },
+      'вміщується рівно в maxLength без хвостового пробілу'
+    );
+    const overBase = 'a'.repeat(113) + ' #сі';
+    const tokOver = findActiveHashtagToken(overBase, overBase.length);
+    assertDeepEqual(
+      applyTagSuggestion(overBase, tokOver, '#сільпо', { maxLength: 120, appendSpace: true }),
+      { text: overBase, cursorPos: overBase.length, changed: false, limitReached: true },
+      'перевищення maxLength'
     );
   }],
   ['utils: getDaysInMonth враховує високосний рік', () => {
