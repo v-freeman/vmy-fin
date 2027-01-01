@@ -143,7 +143,9 @@ function renderExpenseCardHtml(exp) {
     badges.push(`<span class="badge">${orig} ${sym}</span>`);
   }
 
-  const cardExtraClass = isIncome ? 'expense-card--income' : '';
+  const cardExtraClass = isIncome
+    ? 'expense-card--income'
+    : (isTransfer ? 'expense-card--transfer' : (isDebt ? 'expense-card--debt' : ''));
 
   return `
     <article class="expense-card ${cardExtraClass}" data-id="${escapeHtml(exp.id)}">

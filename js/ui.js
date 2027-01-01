@@ -27,7 +27,7 @@ export function applyTheme(themeSetting) {
 
   const metaTheme = document.getElementById('metaThemeColor');
   if (metaTheme) {
-    metaTheme.setAttribute('content', resolved === 'dark' ? '#0a0a0a' : '#ffffff');
+    metaTheme.setAttribute('content', resolved === 'dark' ? '#0b1020' : '#f4f6fb');
   }
 
   const toggleIcon = document.getElementById('themeToggleIcon');

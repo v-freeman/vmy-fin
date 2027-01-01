@@ -732,16 +732,16 @@ export function computeTagAnalytics(expenses, monthIsoOrNull = null) {
   return Array.from(map.values()).sort((a, b) => b.totalCents - a.totalCents);
 }
 
-/** Збалансована монохромно-м'ятна палітра для сегментів кільцевої діаграми */
+/** Яскрава гармонійна палітра для сегментів кільцевої діаграми */
 export const CHART_PALETTE = [
-  '#26a665',
-  '#1f2933',
-  '#52b788',
-  '#64748b',
-  '#157347',
-  '#94a3b8',
-  '#34d399',
-  '#334155'
+  '#6366f1',
+  '#10b981',
+  '#f43f5e',
+  '#f59e0b',
+  '#0ea5e9',
+  '#8b5cf6',
+  '#14b8a6',
+  '#ec4899'
 ];
 
 /**
